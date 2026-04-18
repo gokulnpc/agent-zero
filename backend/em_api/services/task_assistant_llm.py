@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -21,6 +22,126 @@ from em_api.services.task_draft_llm import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Task ids are tk_ + uuid4().hex (32 hex chars).
+_TASK_ID_RE = re.compile(r"tk_[a-f0-9]{32}", re.IGNORECASE)
+_MOST_RECENT_TASK_ID_RE = re.compile(
+    r"(?is)(?:most\s+recent(?:\s+task)?|recent\s+task)[\s\S]{0,400}?(tk_[a-f0-9]{32})",
+)
+_EXECUTOR_FOLLOWUP_INTENT_RE = re.compile(
+    r"(?is)\b("
+    r"accept(?:ed|ance)?|anyone\s+accept|did\s+anyone|who\s+took|who\s+accepted|"
+    r"executor|still\s+published|picked\s+up|someone\s+take|taken\s+yet|"
+    r"has\s+anyone\s+accepted|assigned\s+yet"
+    r")\b",
+)
+
+
+def _latest_user_message_text(messages: list[dict[str, str]]) -> str:
+    for m in reversed(messages):
+        if (m.get("role") or "").strip() != "user":
+            continue
+        c = (m.get("content") or "").strip()
+        if c:
+            return c
+    return ""
+
+
+def _last_assistant_message_text(messages: list[dict[str, str]]) -> str:
+    for m in reversed(messages):
+        if (m.get("role") or "").strip() != "assistant":
+            continue
+        c = (m.get("content") or "").strip()
+        if c:
+            return c
+    return ""
+
+
+def _user_needs_executor_followup(user_text: str) -> bool:
+    """Vague follow-up about acceptance/executor — user did not paste a tk_ id."""
+    t = (user_text or "").strip()
+    if not t or _TASK_ID_RE.search(t):
+        return False
+    return bool(_EXECUTOR_FOLLOWUP_INTENT_RE.search(t))
+
+
+def _resolve_focus_task_id(
+    *,
+    latest_user_text: str,
+    last_assistant_text: str,
+    recent_tasks_rows: list[dict[str, Any]],
+) -> str | None:
+    """
+    Infer which task vague follow-ups refer to: single tk in last assistant, 'most recent' line, or DB-first row.
+    """
+    if _TASK_ID_RE.search(latest_user_text):
+        return None
+
+    if last_assistant_text:
+        found = _TASK_ID_RE.findall(last_assistant_text)
+        uniq = list(dict.fromkeys(found))
+        if len(uniq) == 1:
+            return uniq[0]
+        mr = _MOST_RECENT_TASK_ID_RE.search(last_assistant_text)
+        if mr:
+            return mr.group(1)
+
+    if recent_tasks_rows and isinstance(recent_tasks_rows[0], dict):
+        tid = recent_tasks_rows[0].get("task_id")
+        if isinstance(tid, str) and tid.startswith("tk_"):
+            return tid
+    return None
+
+
+def _focus_task_id_for_followup(supa: Any, wallet: str, messages: list[dict[str, str]]) -> str | None:
+    lu = _latest_user_message_text(messages)
+    la = _last_assistant_message_text(messages)
+    rows = _tool_list_my_tasks(supa, wallet, 12).get("tasks")
+    row_list = rows if isinstance(rows, list) else []
+    return _resolve_focus_task_id(
+        latest_user_text=lu,
+        last_assistant_text=la,
+        recent_tasks_rows=[x for x in row_list if isinstance(x, dict)],
+    )
+
+
+def _tool_calls_include_get_task_for(calls: list[dict[str, Any]], task_id: str) -> bool:
+    tid = task_id.strip().lower()
+    for tc in calls:
+        if not isinstance(tc, dict):
+            continue
+        if (tc.get("name") or "").strip() != "get_task":
+            continue
+        args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+        cur = str(args.get("task_id") or "").strip().lower()
+        if cur == tid:
+            return True
+    return False
+
+
+def _merge_executor_followup_get_task(
+    *,
+    messages: list[dict[str, str]],
+    supa: Any,
+    wallet: str,
+    parsed_tool_calls: Any,
+) -> list[dict[str, Any]]:
+    """Prepend get_task(focus_id) when the model skipped tools on an executor/acceptance follow-up."""
+    calls_in = parsed_tool_calls if isinstance(parsed_tool_calls, list) else []
+    calls = [x for x in calls_in if isinstance(x, dict)]
+
+    lu = _latest_user_message_text(messages)
+    if not _user_needs_executor_followup(lu):
+        return calls
+
+    focus = _focus_task_id_for_followup(supa, wallet, messages)
+    if not focus:
+        return calls
+    if _tool_calls_include_get_task_for(calls, focus):
+        return calls
+
+    injected = {"name": "get_task", "arguments": {"task_id": focus}}
+    return [injected] + calls
 
 
 def _gemini_json_response(
@@ -137,6 +258,47 @@ def _tool_list_my_tasks(supa: Any, wallet: str, limit: int = 20) -> dict[str, An
     return {"tasks": rows.data or [], "wallet": w}
 
 
+def _recent_tasks_context_for_wallet(
+    supa: Any,
+    wallet: str,
+    *,
+    limit: int = 12,
+    max_chars: int = 6000,
+) -> str:
+    """
+    Compact lines of task_id + title + status for every assistant turn so the model can resolve
+    follow-ups (e.g. acceptance) without the user pasting tk_… again.
+    """
+    lim = max(1, min(int(limit), 50))
+    data = _tool_list_my_tasks(supa, wallet, lim)
+    rows = data.get("tasks") if isinstance(data.get("tasks"), list) else []
+    if isinstance(data.get("note"), str) and not rows:
+        return "[Recent tasks for your wallet]\n(empty — " + data["note"][:200] + ")\n"
+
+    lines_out: list[str] = []
+    header = (
+        "[Recent tasks for your wallet — use get_task(task_id) for executor/acceptance/evidence detail]\n"
+        "(First row is most recently updated. Always include tk_… in prose when naming a task.)\n"
+    )
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        tid = str(row.get("task_id") or "").strip()
+        title = str(row.get("title") or "").strip().replace("\n", " ")
+        if len(title) > 72:
+            title = title[:69] + "…"
+        status = str(row.get("status") or "").strip()
+        upd = str(row.get("updated_at") or row.get("created_at") or "").strip()
+        lines_out.append(f"{tid}\tstatus={status}\tupdated={upd}\t{title}")
+
+    body = "\n".join(lines_out)
+    chunk = header + body
+    if len(chunk) > max_chars:
+        chunk = chunk[: max_chars - 20] + "\n…(truncated)"
+
+    return chunk + "\n"
+
+
 def _execute_tool_calls(
     supa: Any,
     wallet: str,
@@ -237,9 +399,19 @@ def assistant_chat_turn(
         }
     )
 
+    recent_tasks_block = _recent_tasks_context_for_wallet(supa, wallet)
+
     system_1 = (
-        "You are the Execution Market assistant on opBNB Testnet only. Never ask which chain.\n"
+        recent_tasks_block
+        + "\nYou are the Execution Market assistant on opBNB Testnet only. Never ask which chain.\n"
         f"The user's wallet (requester context) is: {wallet}\n"
+        "Whenever you refer to a specific task from list_my_tasks, get_task, or the Recent tasks block above, "
+        "your natural-language answer MUST include that task's task_id (tk_…) so follow-up turns stay grounded.\n"
+        "For questions about acceptance, executor, who took the task, published vs accepted, or evidence detail, "
+        "call get_task with task_id resolved from the Recent tasks block above or from a tk_… in the thread — "
+        "list_my_tasks alone may omit executor_wallet; do not skip get_task when those fields matter.\n"
+        "Do not ask the user for a task id if the Recent tasks block or prior tool results already contain one "
+        "that matches the task they mean (e.g. only one recent task, or title matches).\n"
         "When they ask about tasks, status, applicants, deadlines, or mention a tk_ id, use tool_calls:\n"
         "- get_task: arguments {task_id}\n"
         "- list_my_tasks: arguments {limit?: number}\n"
@@ -273,21 +445,35 @@ def assistant_chat_turn(
 
     parsed = _gemini_json_response(system_instruction=system_1, contents=contents, api_key=api_key)
 
-    tool_calls = parsed.get("tool_calls")
-    if isinstance(tool_calls, list) and tool_calls:
-        results = _execute_tool_calls(supa, wallet, [x for x in tool_calls if isinstance(x, dict)])
+    calls_list = _merge_executor_followup_get_task(
+        messages=messages,
+        supa=supa,
+        wallet=wallet,
+        parsed_tool_calls=parsed.get("tool_calls"),
+    )
+    if calls_list:
+        results = _execute_tool_calls(supa, wallet, calls_list)
         follow = (
             "Tool results (JSON):\n"
             + json.dumps(results, default=str)[:12000]
             + "\n\nWrite a concise assistant_message summarizing this for the user. "
+            "When naming a specific task from these results, include its task_id (tk_…) in the prose. "
+            "For acceptance, executor, or who accepted, base the answer on get_task results (executor_wallet, status); "
+            "do not ask the user for a task id if these results or the opening Recent tasks block already identify the task. "
             "If they were creating a task, include draft if appropriate. "
             "Include pending_actions only if user intent matches. "
             "Return ONLY JSON: "
             '{"assistant_message":"...","needs_clarification":false,"draft":null,"pending_actions":[]}'
         )
         contents2 = contents + [{"role": "user", "parts": [{"text": follow}]}]
+        summarizer_si = (
+            recent_tasks_block
+            + "\nSummarize tool results; output JSON only with keys assistant_message, needs_clarification, draft, pending_actions. "
+            "Include tk_… when naming a concrete task. For executor/acceptance questions, use get_task fields from the tool JSON; "
+            "never ask the user for a task id when the Recent tasks block above or tool results already supply it."
+        )
         parsed = _gemini_json_response(
-            system_instruction="Summarize tool results; output JSON only with keys assistant_message, needs_clarification, draft, pending_actions.",
+            system_instruction=summarizer_si,
             contents=contents2,
             api_key=api_key,
         )

@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
@@ -54,11 +54,17 @@ class TaskCreate(BaseModel):
     location_lat: float | None = None
     location_lng: float | None = None
     location_radius_m: int | None = None
+    #: Who may accept (maps `agent` → DB `ai_agent`). Default when omitted: humans + AI agents (A2A-friendly).
+    executor_types_allowed: list[str] | None = None
+    #: Minimum World ID tier required of **human** executors (`tasks_eligible_for`); agents use wallet onboarding.
+    min_world_id_level: str | None = None
 
 
 class TaskAcceptBody(BaseModel):
     executor_wallet: str
     executor_erc8004_id: int = 0
+    #: When the executor row is created on first accept, use this lane (`agent` → ai_agent).
+    executor_type: Literal["human", "agent", "robot"] | None = None
 
 
 class TaskSubmitBody(BaseModel):
@@ -155,6 +161,55 @@ def _validate_x402_create(auth: dict, body: TaskCreate, total_micros: int) -> No
         )
 
 
+def _normalize_task_executor_types(values: list[str] | None) -> list[str]:
+    """DB executor_type enum values (human | ai_agent | robot)."""
+    if values is None:
+        return ["human", "ai_agent"]
+    out: list[str] = []
+    for raw in values:
+        t = raw.strip().lower()
+        if t == "agent":
+            t = "ai_agent"
+        if t not in ("human", "ai_agent", "robot"):
+            raise HTTPException(
+                400,
+                "executor_types_allowed entries must be human, agent, or robot",
+            )
+        if t not in out:
+            out.append(t)
+    if not out:
+        raise HTTPException(400, "executor_types_allowed cannot be empty")
+    return out
+
+
+def _normalize_min_world_id_level(raw: str | None) -> str:
+    v = (raw or "none").strip().lower()
+    if v not in ("none", "device", "orb"):
+        raise HTTPException(400, "min_world_id_level must be none, device, or orb")
+    return v
+
+
+def _accept_hint_to_executor_type(hint: str | None) -> str | None:
+    if hint is None:
+        return None
+    h = hint.strip().lower()
+    if h == "human":
+        return "human"
+    if h == "agent":
+        return "ai_agent"
+    if h == "robot":
+        return "robot"
+    raise HTTPException(400, "executor_type must be human, agent, or robot")
+
+
+def _normalize_executor_type_for_compare(raw: object) -> str:
+    """Normalize executor_type tokens from Postgres / API (`agent` → ai_agent)."""
+    s = str(raw).strip().lower()
+    if s == "agent":
+        return "ai_agent"
+    return s
+
+
 def _ensure_agent(supa, wallet: str, erc_id: int) -> str:
     w = wallet.lower()
     r = supa.table("agents").select("id").eq("wallet", w).limit(1).execute()
@@ -175,18 +230,27 @@ def _ensure_agent(supa, wallet: str, erc_id: int) -> str:
     return ins.data[0]["id"]
 
 
-def _ensure_executor(supa, wallet: str, erc_id: int) -> str:
+def _ensure_executor(
+    supa,
+    wallet: str,
+    erc_id: int,
+    *,
+    insert_executor_type: str | None = None,
+) -> str:
     w = wallet.lower()
     r = supa.table("executors").select("id").eq("wallet", w).limit(1).execute()
     if r.data:
         return r.data[0]["id"]
+    db_type = insert_executor_type or "human"
+    if db_type not in ("human", "ai_agent", "robot"):
+        db_type = "human"
     ins = (
         supa.table("executors")
         .insert(
             {
                 "wallet": w,
                 "erc8004_agent_id": erc_id,
-                "type": "human",
+                "type": db_type,
                 "display_name": w[:10],
             }
         )
@@ -285,6 +349,8 @@ def create_task(request: Request, body: TaskCreate, chain=Depends(get_chain)) ->
     if not supa:
         raise HTTPException(503, "Supabase not configured")
     agent_id = _ensure_agent(supa, body.requester_wallet, body.requester_erc8004_id)
+    exec_allow = _normalize_task_executor_types(body.executor_types_allowed)
+    mw_level = _normalize_min_world_id_level(body.min_world_id_level)
     task_id = "tk_" + uuid.uuid4().hex
     fee_bps_live = chain.escrow_fee_bps()
     fee_bps = fee_bps_live if fee_bps_live is not None else ESCROW_FEE_BPS
@@ -378,6 +444,8 @@ def create_task(request: Request, body: TaskCreate, chain=Depends(get_chain)) ->
         "deadline_at": deadline.isoformat(),
         "evidence_schema": body.evidence_schema,
         "executor_requirements": body.executor_requirements,
+        "executor_types_allowed": exec_allow,
+        "min_world_id_level": mw_level,
         "location_lat": body.location_lat,
         "location_lng": body.location_lng,
         "location_radius_m": body.location_radius_m,
@@ -417,19 +485,67 @@ def accept_task(task_id: str, body: TaskAcceptBody, chain=Depends(get_chain)) ->
     task_row = tr.data
     bounty_micros = int(task_row.get("bounty_micros") or 0)
 
-    ex_id = _ensure_executor(supa, body.executor_wallet, body.executor_erc8004_id)
+    insert_et = _accept_hint_to_executor_type(body.executor_type)
+    ex_id = _ensure_executor(
+        supa,
+        body.executor_wallet,
+        body.executor_erc8004_id,
+        insert_executor_type=insert_et,
+    )
+
+    ex_sel = (
+        supa.table("executors")
+        .select("type,verification_level,wallet_proof_verified_at")
+        .eq("id", ex_id)
+        .single()
+        .execute()
+    )
+    if not ex_sel.data:
+        raise HTTPException(500, "executor row missing")
+    ex_meta = ex_sel.data
+    etype = str(ex_meta.get("type") or "human")
+
+    allowed_raw = task_row.get("executor_types_allowed")
+    if allowed_raw is None:
+        allowed_list: list[object] = ["human"]
+    elif isinstance(allowed_raw, list):
+        allowed_list = list(allowed_raw)
+    else:
+        allowed_list = [allowed_raw]
+    allowed_norm = {_normalize_executor_type_for_compare(x) for x in allowed_list if x is not None}
+    if etype not in allowed_norm:
+        raise HTTPException(
+            403,
+            "executor type is not allowed for this task (see task executor_types_allowed)",
+        )
+
     if settings.world_id_accept_enforce:
-        level = _executor_world_id_level(supa, ex_id)
-        if not level:
-            raise HTTPException(
-                403,
-                "World ID verification required before accepting tasks (complete /register)",
-            )
-        if bounty_micros >= settings.world_id_orb_bounty_threshold_micros and level != "orb":
-            raise HTTPException(
-                403,
-                f"Bounty ≥ ${settings.world_id_orb_bounty_threshold_micros // 1_000_000} USDC requires Orb verification",
-            )
+        if etype == "human":
+            level = _executor_world_id_level(supa, ex_id)
+            if not level:
+                raise HTTPException(
+                    403,
+                    "World ID verification required before accepting tasks (complete /register)",
+                )
+            min_w = str(task_row.get("min_world_id_level") or "none").lower()
+            if min_w == "device" and level not in ("device", "orb"):
+                raise HTTPException(403, "Task requires at least device-level World ID for human executors")
+            if min_w == "orb" and level != "orb":
+                raise HTTPException(403, "Task requires Orb-level World ID for human executors")
+            if bounty_micros >= settings.world_id_orb_bounty_threshold_micros and level != "orb":
+                raise HTTPException(
+                    403,
+                    f"Bounty ≥ ${settings.world_id_orb_bounty_threshold_micros // 1_000_000} USDC requires Orb verification",
+                )
+        elif etype in ("ai_agent", "robot"):
+            if not ex_meta.get("wallet_proof_verified_at"):
+                raise HTTPException(
+                    403,
+                    "Agent executor onboarding required: POST /api/v1/executors/agent-challenge then agent-verify",
+                )
+        else:
+            raise HTTPException(403, f"unsupported executor type: {etype}")
+
     tx = chain.accept_task(task_id, body.executor_wallet, body.executor_erc8004_id)
     now = datetime.now(timezone.utc).isoformat()
     supa.table("tasks").update(

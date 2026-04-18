@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     world_id_orb_bounty_threshold_micros: int = 5_000_000
     world_id_accept_enforce: bool = True
 
+    #: Nonce lifetime for `POST /api/v1/executors/agent-challenge` (seconds).
+    agent_executor_challenge_ttl_sec: int = Field(
+        default=900,
+        ge=60,
+        le=86_400,
+        validation_alias=AliasChoices("AGENT_EXECUTOR_CHALLENGE_TTL_SEC"),
+    )
+
     x402_facilitator_url: str = ""
     x402_enforce: bool = False
 

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
 
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+from web3 import Web3
+
+from em_api.config import settings
 from em_api.deps import get_supabase
+from em_api.services.agent_wallet_auth import agent_executor_message_text, verify_wallet_signature
 
 router = APIRouter(prefix="/api/v1/executors", tags=["executors"])
 
@@ -15,12 +22,39 @@ _TYPE_QUERY_TO_DB = {
     "robot": "robot",
 }
 
+_DB_EXECUTOR_TYPES = frozenset({"human", "ai_agent", "robot"})
+
 
 class RegisterBody(BaseModel):
     wallet: str
     erc8004_agent_id: int
     display_name: str | None = None
     type: str = "human"
+
+
+class AgentChallengeBody(BaseModel):
+    wallet: str
+    erc8004_agent_id: int = Field(ge=0)
+
+
+class AgentVerifyBody(BaseModel):
+    wallet: str
+    erc8004_agent_id: int = Field(ge=0)
+    nonce: str = Field(min_length=16, max_length=256)
+    signature: str = Field(min_length=130, max_length=300)
+    type: str = Field(
+        default="agent",
+        description="executor lane: agent (ai_agent) or robot",
+    )
+    display_name: str | None = None
+
+
+def _register_type_to_db(type_str: str) -> str:
+    t = (type_str or "human").strip().lower()
+    mapped = _TYPE_QUERY_TO_DB.get(t, t)
+    if mapped not in _DB_EXECUTOR_TYPES:
+        raise HTTPException(400, "type must be human, agent, or robot")
+    return mapped
 
 
 @router.get("")
@@ -104,11 +138,140 @@ def register_executor(body: RegisterBody) -> dict:
     if not supa:
         raise HTTPException(503, "Supabase not configured")
     w = body.wallet.lower()
+    db_type = _register_type_to_db(body.type)
     row = {
         "wallet": w,
         "erc8004_agent_id": body.erc8004_agent_id,
-        "type": body.type,
+        "type": db_type,
         "display_name": body.display_name or w[:10],
     }
     r = supa.table("executors").upsert(row, on_conflict="erc8004_agent_id").execute()
     return {"executor": r.data[0] if r.data else row}
+
+
+@router.post("/agent-challenge")
+def create_agent_executor_challenge(body: AgentChallengeBody) -> dict:
+    """Return a nonce and exact message text the executor wallet must sign (personal_sign)."""
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+    try:
+        wchk = Web3.to_checksum_address(body.wallet.strip())
+    except Exception as e:
+        raise HTTPException(400, "invalid wallet address") from e
+
+    nonce = secrets.token_hex(32)
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=int(settings.agent_executor_challenge_ttl_sec))
+
+    supa.table("agent_executor_challenges").insert(
+        {
+            "wallet": wchk.lower(),
+            "erc8004_agent_id": body.erc8004_agent_id,
+            "nonce": nonce,
+            "expires_at": expires_at.isoformat(),
+        }
+    ).execute()
+
+    domain = (settings.backend_public_url or "").rstrip("/")
+    message = agent_executor_message_text(
+        wallet_checksum=wchk,
+        erc8004_agent_id=body.erc8004_agent_id,
+        nonce=nonce,
+        domain=domain or "execution-market",
+        chain_id=settings.chain_id,
+    )
+    return {
+        "nonce": nonce,
+        "message": message,
+        "expires_at": expires_at.isoformat(),
+        "chain_id": settings.chain_id,
+    }
+
+
+@router.post("/agent-verify")
+def verify_agent_executor(body: AgentVerifyBody) -> dict:
+    """Validate signature, upsert executor as ai_agent/robot, and set wallet_proof_verified_at."""
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+
+    lane = body.type.strip().lower()
+    if lane not in ("agent", "robot"):
+        raise HTTPException(400, "type must be agent or robot for wallet onboarding")
+    db_type = _TYPE_QUERY_TO_DB[lane]
+
+    try:
+        wchk = Web3.to_checksum_address(body.wallet.strip())
+    except Exception as e:
+        raise HTTPException(400, "invalid wallet address") from e
+    wlower = wchk.lower()
+
+    cr = (
+        supa.table("agent_executor_challenges")
+        .select("*")
+        .eq("nonce", body.nonce)
+        .eq("wallet", wlower)
+        .limit(1)
+        .execute()
+    )
+    if not cr.data:
+        raise HTTPException(400, "unknown or expired nonce — request a new agent-challenge")
+    ch = cr.data[0]
+    exp_raw = ch.get("expires_at")
+    if exp_raw:
+        exp = datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+        if datetime.now(timezone.utc) > exp:
+            raise HTTPException(400, "challenge expired — request a new agent-challenge")
+
+    try:
+        ch_erc = int(ch.get("erc8004_agent_id"))
+    except (TypeError, ValueError):
+        ch_erc = -1
+    if ch_erc != body.erc8004_agent_id:
+        raise HTTPException(400, "erc8004_agent_id does not match challenge")
+
+    domain = (settings.backend_public_url or "").rstrip("/")
+    message = agent_executor_message_text(
+        wallet_checksum=wchk,
+        erc8004_agent_id=body.erc8004_agent_id,
+        nonce=body.nonce,
+        domain=domain or "execution-market",
+        chain_id=settings.chain_id,
+    )
+
+    sig = body.signature.strip()
+    if not sig.startswith("0x"):
+        sig = "0x" + sig
+    if not verify_wallet_signature(wchk, message, sig):
+        raise HTTPException(400, "invalid signature for message")
+
+    verified_iso = datetime.now(timezone.utc).isoformat()
+    row = {
+        "wallet": wlower,
+        "erc8004_agent_id": body.erc8004_agent_id,
+        "type": db_type,
+        "display_name": body.display_name or wlower[:10],
+        "wallet_proof_verified_at": verified_iso,
+    }
+    ur = supa.table("executors").upsert(row, on_conflict="erc8004_agent_id").execute()
+
+    mh = hashlib.sha256(message.encode()).hexdigest()
+    supa.table("agent_wallet_proofs").insert(
+        {
+            "wallet": wlower,
+            "erc8004_agent_id": body.erc8004_agent_id,
+            "nonce": body.nonce,
+            "message_hash": mh,
+            "signature": sig,
+            "verified_at": verified_iso,
+        }
+    ).execute()
+
+    supa.table("agent_executor_challenges").delete().eq("nonce", body.nonce).execute()
+
+    return {
+        "verified": True,
+        "executor": ur.data[0] if ur.data else row,
+        "wallet_proof_verified_at": verified_iso,
+    }
