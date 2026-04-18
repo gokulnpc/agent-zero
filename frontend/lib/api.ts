@@ -157,3 +157,48 @@ export async function fetchWalletEscrowLocked(wallet: string): Promise<{
   }
   return JSON.parse(text) as { wallet: string; locked_micros: string; task_count: number };
 }
+
+export type DashboardVolumeRange = "24h" | "7d" | "30d" | "all";
+
+export type DashboardOverview = {
+  kpis: {
+    tasks_completed: number;
+    tasks_completed_delta_pct: number | null;
+    active_executors: number;
+    active_executors_delta_pct: number | null;
+    avg_completion_minutes: number | null;
+    avg_completion_delta_pct: number | null;
+    usdc_volume_24h_micros: string;
+    usdc_volume_24h_delta_pct: number | null;
+  };
+  task_volume: { date: string; label: string; count: number }[];
+  volume_range: DashboardVolumeRange;
+  category_distribution: { category: string; label: string; count: number; pct: number }[];
+  recent_settlements: {
+    task_id: string;
+    title: string;
+    settled_at: string | null;
+    bounty_micros: string;
+    category: string | null;
+  }[];
+  executors_highlight: {
+    display_name: string;
+    type: string | null;
+    type_display: string;
+    wallet: string;
+  }[];
+};
+
+export async function fetchDashboardOverview(opts?: {
+  volumeRange?: DashboardVolumeRange;
+}): Promise<DashboardOverview> {
+  const params = new URLSearchParams();
+  const vr = opts?.volumeRange ?? "7d";
+  params.set("volume_range", vr);
+  const r = await fetch(`${getApiBase()}/api/v1/dashboard/overview?${params}`, { cache: "no-store" });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as DashboardOverview;
+}

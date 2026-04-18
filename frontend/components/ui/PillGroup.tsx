@@ -5,9 +5,12 @@ import { useState, type ReactNode } from "react";
 export function PillGroup({
   options,
   initialId,
+  onChange,
 }: {
   options: { id: string; label: ReactNode }[];
   initialId?: string;
+  /** Called after the active pill changes (including initial mount if you need sync — use initialId). */
+  onChange?: (id: string) => void;
 }) {
   const [active, setActive] = useState(initialId ?? options[0]?.id ?? "");
 
@@ -17,7 +20,10 @@ export function PillGroup({
         <button
           key={o.id}
           type="button"
-          onClick={() => setActive(o.id)}
+          onClick={() => {
+            setActive(o.id);
+            onChange?.(o.id);
+          }}
           className={`rounded-full px-3.5 py-1.5 text-[11px] font-semibold transition ${
             active === o.id ? "bg-white/[0.08] text-white" : "text-az-muted-2 hover:text-az-text"
           }`}
