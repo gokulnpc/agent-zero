@@ -1,6 +1,7 @@
+import re
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load monorepo root `.env` when the API is started from `backend/` (cwd-only `.env` would miss it).
@@ -43,6 +44,22 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
 
+    #: Model id for `POST .../draft-chat` (must support `generateContent`; list: `GET v1beta/models`).
+    gemini_chat_model: str = Field(
+        default="gemini-2.5-flash",
+        validation_alias=AliasChoices("GEMINI_CHAT_MODEL"),
+    )
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def _normalize_gemini_api_key(cls, v: object) -> str:
+        """Strip quotes / zero-width chars often introduced when copying keys into .env."""
+        if v is None:
+            return ""
+        s = str(v).strip().strip('"').strip("'")
+        s = re.sub(r"[\u200b-\u200d\ufeff\u00a0]", "", s)
+        return s.strip()
+
     world_id_app_id: str = ""
     world_id_action: str = "register-executor"
     world_id_rp_id: str = ""
@@ -65,6 +82,11 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("VERIFY_COMPLETES_CHAIN"),
         description="If false, POST /verify marks verified only; settlement worker calls release.",
+    )
+    requester_approval_before_verify: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("REQUESTER_APPROVAL_BEFORE_VERIFY"),
+        description="If true, submit → awaiting_requester_review until POST .../approve-evidence; verify requires submitted.",
     )
     settlement_poll_interval_sec: float = Field(
         default=5.0,

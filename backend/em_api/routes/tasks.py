@@ -32,6 +32,7 @@ from em_api.services.verification_ops import (
     record_dispute_loss_reputation,
 )
 from em_api.services.chain import PreflightRejected
+from em_api.services.task_draft_llm import draft_chat_gemini
 from em_api.services.x402_facilitator import settle_payment
 
 logger = logging.getLogger(__name__)
@@ -69,9 +70,22 @@ class TaskOpenDisputeBody(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+class TaskApproveEvidenceBody(BaseModel):
+    wallet: str
+
+
 class TaskResolveDisputeBody(BaseModel):
     executor_wins: bool
     resolution: str | None = Field(default=None, max_length=2000)
+
+
+class DraftChatMessage(BaseModel):
+    role: str = Field(min_length=1, max_length=32)
+    content: str = Field(min_length=1, max_length=12000)
+
+
+class DraftChatRequest(BaseModel):
+    messages: list[DraftChatMessage] = Field(min_length=1, max_length=30)
 
 
 # EMEscrow.TaskStatus enum indices (contracts/src/EMEscrow.sol)
@@ -193,6 +207,31 @@ def escrow_fee_bps(chain=Depends(get_chain)) -> dict:
     live = chain.escrow_fee_bps()
     bps = live if live is not None else ESCROW_FEE_BPS
     return {"fee_bps": bps, "source": "chain" if live is not None else "default"}
+
+
+@router.post("/draft-chat")
+def draft_chat(body: DraftChatRequest) -> dict[str, Any]:
+    """
+    Turn conversational messages into a validated task draft (no chain / wallet actions).
+
+    Requires GEMINI_API_KEY on the API server.
+    """
+    key = (settings.gemini_api_key or "").strip()
+    if not key:
+        raise HTTPException(
+            503,
+            "GEMINI_API_KEY is not configured on the API server; task drafting is unavailable.",
+        )
+    msgs: list[dict[str, str]] = []
+    for m in body.messages:
+        role = m.role.strip().lower()
+        if role not in ("user", "assistant"):
+            role = "user"
+        msgs.append({"role": role, "content": m.content.strip()})
+    try:
+        return draft_chat_gemini(messages=msgs, api_key=key)
+    except RuntimeError as e:
+        raise HTTPException(502, detail=str(e)) from e
 
 
 @router.post("")
@@ -488,8 +527,17 @@ async def submit_task(
                 }
             ).execute()
 
+    review_status = (
+        "awaiting_requester_review"
+        if settings.requester_approval_before_verify
+        else "submitted"
+    )
     supa.table("tasks").update(
-        {"status": "submitted", "submitted_at": datetime.now(timezone.utc).isoformat(), "on_chain_tx_submit": tx}
+        {
+            "status": review_status,
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+            "on_chain_tx_submit": tx,
+        }
     ).eq("task_id", task_id).execute()
 
     return {"task_id": task_id, "evidence_id": evidence_id, "on_chain_tx_submit": tx}
@@ -510,6 +558,49 @@ def _evidence_dict_from_items(category: str, items: list[dict]) -> dict[str, Any
     return out
 
 
+@router.post("/{task_id}/approve-evidence")
+def approve_task_evidence(task_id: str, body: TaskApproveEvidenceBody) -> dict:
+    """Requester-only: advance DB from awaiting_requester_review → submitted so POST /verify may run."""
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+    if not settings.requester_approval_before_verify:
+        raise HTTPException(409, "requester approval gate is disabled (REQUESTER_APPROVAL_BEFORE_VERIFY=false)")
+
+    tr = supa.table("tasks").select("*").eq("task_id", task_id).single().execute()
+    if not tr.data:
+        raise HTTPException(404, "task not found")
+    task = tr.data
+
+    st = str(task.get("status") or "").lower()
+    if st != "awaiting_requester_review":
+        raise HTTPException(400, "task is not awaiting requester review")
+
+    agent_id = task.get("agent_id")
+    if not agent_id:
+        raise HTTPException(400, "task has no agent_id")
+
+    ar = supa.table("agents").select("wallet").eq("id", str(agent_id)).single().execute()
+    agent_wallet = (ar.data or {}).get("wallet")
+    if not agent_wallet:
+        raise HTTPException(400, "could not resolve requester wallet")
+
+    w = body.wallet.strip().lower()
+    if w != str(agent_wallet).lower():
+        raise HTTPException(403, "wallet must be the task requester (publisher)")
+
+    now = datetime.now(timezone.utc).isoformat()
+    supa.table("tasks").update(
+        {
+            "status": "submitted",
+            "evidence_approved_at": now,
+            "updated_at": now,
+        }
+    ).eq("task_id", task_id).execute()
+
+    return {"task_id": task_id, "status": "submitted", "evidence_approved_at": now}
+
+
 @router.post("/{task_id}/verify")
 def verify_task(task_id: str, chain=Depends(get_chain)) -> dict:
     """Run verifier pipeline (L1 + optional Gemini L2); on success settle on-chain (or verified-only if split)."""
@@ -523,6 +614,8 @@ def verify_task(task_id: str, chain=Depends(get_chain)) -> dict:
             raise HTTPException(404, err)
         if err == "no evidence to verify":
             raise HTTPException(400, err)
+        if err == "requester approval required":
+            raise HTTPException(403, err)
         raise HTTPException(422, err)
     if out.get("skipped"):
         return {
@@ -552,8 +645,8 @@ def open_task_dispute(task_id: str, body: TaskOpenDisputeBody, chain=Depends(get
     task = tr.data
 
     st = str(task.get("status") or "").lower()
-    if st not in ("submitted", "verified"):
-        raise HTTPException(400, "task must be submitted or verified to open a dispute")
+    if st not in ("submitted", "verified", "awaiting_requester_review"):
+        raise HTTPException(400, "task must be awaiting review, submitted, or verified to open a dispute")
 
     w = body.wallet.strip().lower()
     agent_id = task.get("agent_id")
@@ -748,4 +841,16 @@ def get_task(task_id: str) -> dict:
     r = supa.table("tasks").select("*").eq("task_id", task_id).single().execute()
     if not r.data:
         raise HTTPException(404, "task not found")
-    return r.data
+    row = dict(r.data)
+    row["requester_approval_before_verify"] = settings.requester_approval_before_verify
+    aid = row.get("agent_id")
+    if aid:
+        ar = supa.table("agents").select("wallet").eq("id", str(aid)).single().execute()
+        if ar.data:
+            row["requester_wallet"] = ar.data.get("wallet")
+    eid = row.get("executor_id")
+    if eid:
+        er = supa.table("executors").select("wallet").eq("id", str(eid)).single().execute()
+        if er.data:
+            row["executor_wallet"] = er.data.get("wallet")
+    return row

@@ -8,13 +8,17 @@ import { useAccount } from "wagmi";
 import { usePrivyConfigured } from "@/app/providers";
 import { BtnPrimary } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
-import { postOpenDispute } from "@/lib/api";
+import { postApproveEvidence, postOpenDispute } from "@/lib/api";
 import { getApiBase } from "@/lib/api-base";
 
 type TaskRow = {
   task_id: string;
   status: string;
   title?: string;
+  requester_wallet?: string | null;
+  executor_wallet?: string | null;
+  /** When undefined, assume gate is on (matches API default). */
+  requester_approval_before_verify?: boolean;
 };
 
 const outlineBtn =
@@ -108,8 +112,29 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
       }
     });
 
+  const gateOn = task.requester_approval_before_verify !== false;
+
+  const wLower = wallet?.toLowerCase() ?? "";
+  const reqLower = task.requester_wallet?.toLowerCase().trim();
+  const exeLower = task.executor_wallet?.toLowerCase().trim();
+  const isRequester = !!(wLower && reqLower && wLower === reqLower);
+
+  const canApproveEvidence =
+    gateOn && task.status === "awaiting_requester_review" && isRequester && !!wallet;
+
   const canOpenDispute =
-    task.status === "submitted" || task.status === "verified";
+    task.status === "submitted" ||
+    task.status === "verified" ||
+    task.status === "awaiting_requester_review";
+
+  const canRunVerify = task.status === "submitted";
+
+  const onApproveEvidence = () =>
+    run(async () => {
+      if (!wallet) throw new Error("Connect a wallet first");
+      await postApproveEvidence(task.task_id, { wallet });
+      router.refresh();
+    });
 
   const onSubmitDispute = () =>
     run(async () => {
@@ -150,7 +175,10 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
         <BtnPrimary type="button" disabled={busy || task.status !== "published"} onClick={onAccept}>
           Accept task
         </BtnPrimary>
-        <button type="button" disabled={busy || task.status !== "submitted"} onClick={onVerify} className={outlineBtn}>
+        <button type="button" disabled={busy || !canApproveEvidence} onClick={() => void onApproveEvidence()} className={outlineBtn}>
+          Approve evidence
+        </button>
+        <button type="button" disabled={busy || !canRunVerify} onClick={onVerify} className={outlineBtn}>
           Verify &amp; release
         </button>
         <button

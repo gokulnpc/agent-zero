@@ -10,6 +10,9 @@ Preconditions
 3. **PUBLISH_TEST_REQUESTER_PRIVATE_KEY** — funds EIP-3009 for publish.
 4. **ACCEPT_FLOW_EXECUTOR_PRIVATE_KEY** — executor wallet for `POST .../accept` (defaults to
    **PUBLISH_TEST_REQUESTER_PRIVATE_KEY** if unset so one wallet can publish and accept in demos).
+5. When **REQUESTER_APPROVAL_BEFORE_VERIFY** is true (default), the script calls
+   **POST .../approve-evidence** with the requester wallet after submit; set to **false** to skip
+   (legacy / local only).
 
 Canonical run::
 
@@ -117,6 +120,21 @@ def _health_probe(label: str, url: str) -> None:
         print(f"OK: {label} ({url})", file=sys.stderr)
     except (RuntimeError, URLError, json.JSONDecodeError) as e:
         print(f"WARN: {label} ({url}): {e}", file=sys.stderr)
+
+
+def _maybe_approve_evidence_after_submit(base: str, task_id: str, requester_pk: str) -> None:
+    """If REQUESTER_APPROVAL_BEFORE_VERIFY (default true), POST approve-evidence so verify can run."""
+    v = os.environ.get("REQUESTER_APPROVAL_BEFORE_VERIFY", "true").strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return
+    w = Web3.to_checksum_address(Account.from_key(requester_pk).address).lower()
+    out = _http_json(
+        "POST",
+        f"{base}/api/v1/tasks/{task_id}/approve-evidence",
+        body={"wallet": w},
+        timeout=120,
+    )
+    print(f"approve-evidence: {json.dumps(out)}", file=sys.stderr)
 
 
 def _publish_task(
@@ -278,6 +296,8 @@ def main() -> int:
             timeout=180,
         )
         print(f"submit: {json.dumps(sub)}", file=sys.stderr)
+
+        _maybe_approve_evidence_after_submit(base, task_id, req_pk)
 
         ver = _http_json("POST", f"{base}/api/v1/tasks/{task_id}/verify", timeout=180)
         print(f"verify: {json.dumps(ver)}", file=sys.stderr)

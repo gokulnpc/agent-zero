@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 import {
   IconAgents,
+  IconChat,
   IconDashboard,
   IconDisputes,
   IconLeaderboard,
@@ -65,10 +66,20 @@ export function Sidebar({ marketCount }: { marketCount?: number }) {
           <IconDashboard className="h-[18px] w-[18px] shrink-0" />
           Dashboard
         </NavLink>
-        <NavLink href="/tasks" active={pathname === "/tasks" || pathname.startsWith("/tasks/")}>
+        <NavLink
+          href="/tasks"
+          active={
+            pathname === "/tasks" ||
+            (pathname.startsWith("/tasks/") && !pathname.startsWith("/tasks/chat"))
+          }
+        >
           <IconMarket className="h-[18px] w-[18px] shrink-0" />
           Market
           {marketCount != null && marketCount > 0 ? <NavBadge>{marketCount > 99 ? "99+" : marketCount}</NavBadge> : null}
+        </NavLink>
+        <NavLink href="/tasks/chat" active={pathname === "/tasks/chat"}>
+          <IconChat className="h-[18px] w-[18px] shrink-0" />
+          Create with AI
         </NavLink>
         <NavLink href="/my-tasks" active={activePrefix("/my-tasks")}>
           <IconTasks className="h-[18px] w-[18px] shrink-0" />

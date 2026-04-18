@@ -15,6 +15,7 @@ function firstIncompleteIndex(status: string): number | "all" {
     published: 1,
     accepted: 2,
     in_progress: 3,
+    awaiting_requester_review: 4,
     submitted: 4,
     verifying: 5,
     verified: 5,
@@ -36,8 +37,17 @@ export function LifecycleBarDynamic({ status }: Props) {
     );
   }
 
+  const awaitingBanner = s === "awaiting_requester_review";
+
   return (
-    <div className="mb-6 flex min-w-0 items-center overflow-x-auto rounded-2xl border border-az-stroke bg-white/[0.03] px-4 py-4 sm:px-5">
+    <div className="mb-6 space-y-3">
+      {awaitingBanner ? (
+        <div className="rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100/95">
+          Evidence submitted — <span className="font-semibold">awaiting requester review</span> before AI
+          verification can run.
+        </div>
+      ) : null}
+      <div className="flex min-w-0 items-center overflow-x-auto rounded-2xl border border-az-stroke bg-white/[0.03] px-4 py-4 sm:px-5">
       {LABELS.map((label, i) => {
         let state: "done" | "active" | "todo";
         if (fi === "all") {
@@ -85,6 +95,7 @@ export function LifecycleBarDynamic({ status }: Props) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

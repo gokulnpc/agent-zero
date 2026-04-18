@@ -1,5 +1,8 @@
 """Verifier worker: realtime (async) + poll `submitted` tasks → verify + markVerified.
 
+Tasks move to ``submitted`` after the **requester** calls approve-evidence when
+``REQUESTER_APPROVAL_BEFORE_VERIFY`` is enabled (otherwise submit sets ``submitted`` directly).
+
 Run from repo root::
 
     PYTHONPATH=backend python -m emagents.verifier_worker

@@ -15,6 +15,7 @@ export type TaskApiRecord = {
   submitted_at?: string | null;
   verified_at?: string | null;
   settled_at?: string | null;
+  evidence_approved_at?: string | null;
   on_chain_task_id?: string | null;
   on_chain_tx_publish?: string | null;
   on_chain_tx_x402_settle?: string | null;
@@ -25,4 +26,9 @@ export type TaskApiRecord = {
   on_chain_tx_refund?: string | null;
   on_chain_tx_dispute?: string | null;
   on_chain_tx_resolve_dispute?: string | null;
+  /** Present on GET task when backend joins agents/executors */
+  requester_wallet?: string | null;
+  executor_wallet?: string | null;
+  /** Mirrors FastAPI REQUESTER_APPROVAL_BEFORE_VERIFY */
+  requester_approval_before_verify?: boolean;
 };

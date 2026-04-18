@@ -129,6 +129,10 @@ def process_verify_for_task(
     if st in ("verified", "completed"):
         return {"ok": True, "skipped": True, "status": st}
 
+    st_lower = str(st or "").lower()
+    if settings.requester_approval_before_verify and st_lower == "awaiting_requester_review":
+        return {"ok": False, "error": "requester approval required"}
+
     category = task["category"]
 
     ev_row = (

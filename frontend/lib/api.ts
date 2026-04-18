@@ -44,7 +44,44 @@ export type TaskCreateBody = {
   deadline_at: string;
   evidence_schema?: Record<string, unknown>;
   executor_requirements?: Record<string, unknown>;
+  location_lat?: number;
+  location_lng?: number;
+  location_radius_m?: number;
 };
+
+export type ChatMessage = { role: "user" | "assistant"; content: string };
+
+export type TaskDraftFromApi = {
+  title: string;
+  instructions: string;
+  category: string;
+  bounty_micros: number;
+  deadline_at: string;
+  evidence_schema?: Record<string, unknown>;
+  executor_requirements?: Record<string, unknown>;
+  location_lat?: number;
+  location_lng?: number;
+  location_radius_m?: number;
+};
+
+export type DraftChatResponse = {
+  assistant_message: string;
+  draft: TaskDraftFromApi | null;
+  needs_clarification: boolean;
+};
+
+export async function postDraftChat(messages: ChatMessage[]): Promise<DraftChatResponse> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/draft-chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as DraftChatResponse;
+}
 
 export type CreateTaskResponse = {
   task_id: string;
@@ -82,6 +119,23 @@ export async function fetchTask(id: string): Promise<TaskApiRecord> {
   const r = await fetch(`${API_BASE}/api/v1/tasks/${id}`, { cache: "no-store" });
   if (!r.ok) throw new Error("task not found");
   return r.json() as Promise<TaskApiRecord>;
+}
+
+/** Requester-only: advance awaiting_requester_review → submitted so POST /verify can run. */
+export async function postApproveEvidence(
+  taskId: string,
+  body: { wallet: string },
+): Promise<{ task_id: string; status: string; evidence_approved_at?: string }> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/${encodeURIComponent(taskId)}/approve-evidence`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet: body.wallet.trim().toLowerCase() }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as { task_id: string; status: string; evidence_approved_at?: string };
 }
 
 export type LeaderboardExecutor = {
@@ -211,7 +265,7 @@ export async function fetchDisputes(opts?: {
 }): Promise<{ disputes: DisputeHubRow[] }> {
   const params = new URLSearchParams();
   if (opts?.wallet?.trim()) params.set("wallet", opts.wallet.trim().toLowerCase());
-  if (opts?.status && opts.status !== "") params.set("status", opts.status);
+  if (opts?.status) params.set("status", opts.status);
   if (opts?.limit != null) params.set("limit", String(opts.limit));
   const qs = params.toString();
   const url = `${getApiBase()}/api/v1/disputes${qs ? `?${qs}` : ""}`;

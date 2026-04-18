@@ -9,6 +9,7 @@ Preconditions
 2. **WORLD_ID_ACCEPT_ENFORCE=false** for scripted accept (or complete ``/register`` for the executor wallet).
 3. **PUBLISH_TEST_REQUESTER_PRIVATE_KEY**, **ACCEPT_FLOW_EXECUTOR_PRIVATE_KEY** (optional; defaults to requester).
 4. ``pip install -e backend/`` and ``pip install -e agents/`` (or ``PYTHONPATH`` includes repo ``backend`` and ``agents``).
+5. After submit, scripts call **approve-evidence** when **REQUESTER_APPROVAL_BEFORE_VERIFY** is true (default); workers only see ``status=submitted`` after that approve.
 
 Default mode spawns workers with **VERIFY_COMPLETES_CHAIN=false** so the verifier processes
 ``submitted`` and the settlement poller releases ``verified`` tasks.
@@ -132,6 +133,21 @@ def _health_probe(label: str, url: str) -> None:
         print(f"OK: {label} ({url})", file=sys.stderr)
     except (RuntimeError, URLError, json.JSONDecodeError) as e:
         print(f"WARN: {label} ({url}): {e}", file=sys.stderr)
+
+
+def _maybe_approve_evidence_after_submit(base: str, task_id: str, requester_pk: str) -> None:
+    """If REQUESTER_APPROVAL_BEFORE_VERIFY (default true), approve so worker sees status=submitted."""
+    v = os.environ.get("REQUESTER_APPROVAL_BEFORE_VERIFY", "true").strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return
+    w = Web3.to_checksum_address(Account.from_key(requester_pk).address).lower()
+    out = _http_json(
+        "POST",
+        f"{base}/api/v1/tasks/{task_id}/approve-evidence",
+        body={"wallet": w},
+        timeout=120,
+    )
+    print(f"approve-evidence: {json.dumps(out)}", file=sys.stderr)
 
 
 def _publish_task(
@@ -407,6 +423,9 @@ def main() -> int:
             timeout=180,
         )
         print(f"submit: {json.dumps(sub)}", file=sys.stderr)
+
+        _maybe_approve_evidence_after_submit(base, task_id, req_pk)
+
         if not args.http_verify:
             print(
                 "next: verifier_worker will pick up status=submitted (poll + pipeline + markVerified); "
