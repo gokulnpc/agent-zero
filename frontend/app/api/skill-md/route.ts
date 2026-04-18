@@ -1,6 +1,4 @@
 import pkg from "@/package.json";
-import type { NextRequest } from "next/server";
-
 /** Bump when the skill.md schema or required fields change (orthogonal to npm package version). */
 const SKILL_CONTRACT_VERSION = "1.0.0";
 
@@ -84,7 +82,7 @@ function skillMarkdown(): string {
   ].join("\n");
 }
 
-export function GET(_req: NextRequest) {
+export function GET() {
   const body = skillMarkdown();
   return new Response(body, {
     headers: {
