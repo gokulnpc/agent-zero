@@ -1,8 +1,12 @@
 "use client";
 
-import { IDKitRequestWidget } from "@worldcoin/idkit";
-import { deviceLegacy, orbLegacy } from "@worldcoin/idkit-core";
-import type { IDKitResult, RpContext } from "@worldcoin/idkit-core";
+import {
+  IDKitRequestWidget,
+  deviceLegacy,
+  orbLegacy,
+  type IDKitResult,
+  type RpContext,
+} from "@worldcoin/idkit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -12,11 +16,6 @@ import { useAccount } from "wagmi";
 import { usePrivyConfigured } from "@/app/providers";
 import { BtnPrimary } from "@/components/ui/Button";
 import { getApiBase } from "@/lib/api-base";
-
-function shortAddr(a: string) {
-  if (a.length < 14) return a;
-  return `${a.slice(0, 8)}…${a.slice(-6)}`;
-}
 
 function chipClass(active: boolean, disabled?: boolean) {
   if (disabled) {

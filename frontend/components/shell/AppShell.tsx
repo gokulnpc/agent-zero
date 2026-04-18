@@ -1,8 +1,10 @@
+import type { ReactNode } from "react";
+
+import { ActivityTicker } from "@/components/shell/ActivityTicker";
+import { SiteHeader } from "@/components/shell/SiteHeader";
 import { fetchTasks } from "@/lib/api";
 
-import { Sidebar } from "@/components/shell/Sidebar";
-
-export async function AppShell({ children }: { children: React.ReactNode }) {
+export async function AppShell({ children }: { children: ReactNode }) {
   let marketCount: number | undefined;
   try {
     const data = await fetchTasks();
@@ -12,9 +14,10 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen">
-      <Sidebar marketCount={marketCount} />
-      <div className="min-w-0 flex-1 px-6 py-7 sm:px-8">{children}</div>
+    <div className="flex min-h-screen flex-col">
+      <SiteHeader marketCount={marketCount} />
+      <ActivityTicker />
+      <div className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">{children}</div>
     </div>
   );
 }

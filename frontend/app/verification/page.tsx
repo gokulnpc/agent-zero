@@ -6,7 +6,7 @@ import { VerificationContent } from "./VerificationContent";
 export default function VerificationPage() {
   return (
     <div className="w-full space-y-8">
-      <Topbar title="Verification" showSearch={false} />
+      <Topbar title="Verification" />
 
       <section className="space-y-3 rounded-az border border-az-stroke-2 bg-white/[0.02] p-6 az-animate-fade-up">
         <p className="text-sm font-medium text-[#cdf56a]">Proof-of-personhood</p>

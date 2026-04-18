@@ -86,4 +86,13 @@
   .az-pulse {
     animation: az-pulse-dot 1.5s infinite;
   }
+
+  @keyframes az-ticker {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(-50%);
+    }
+  }
 }

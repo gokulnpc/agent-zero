@@ -22,7 +22,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   if (err || !task) {
     return (
       <div className="w-full">
-        <Topbar title="Task" showSearch={false} />
+        <Topbar title="Task" />
         <p className="text-sm text-az-muted-2">Task not found or API unavailable.</p>
       </div>
     );
@@ -32,7 +32,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   return (
     <div className="w-full space-y-5">
-      <Topbar title={String(task.title ?? "Task")} showSearch={false} />
+      <Topbar title={String(task.title ?? "Task")} />
       <div className="flex flex-wrap items-center gap-2">
         {task.category ? <CategoryPill category={task.category} /> : null}
         <StatusPill status={status} />

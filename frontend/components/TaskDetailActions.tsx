@@ -8,7 +8,7 @@ import { useAccount } from "wagmi";
 import { usePrivyConfigured } from "@/app/providers";
 import { BtnPrimary } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
-import { postApproveEvidence, postOpenDispute } from "@/lib/api";
+import { postAcceptTask, postApproveEvidence, postOpenDispute, postVerifyTask } from "@/lib/api";
 import { getApiBase } from "@/lib/api-base";
 
 type TaskRow = {
@@ -68,15 +68,7 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
   const onAccept = () =>
     run(async () => {
       if (!wallet) throw new Error("Connect a wallet first");
-      const r = await fetch(`${api}/api/v1/tasks/${task.task_id}/accept`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ executor_wallet: wallet, executor_erc8004_id: 0 }),
-      });
-      if (!r.ok) {
-        const t = await r.text();
-        throw new Error(t || r.statusText);
-      }
+      await postAcceptTask(task.task_id, { executor_wallet: wallet, executor_erc8004_id: 0 });
     });
 
   const onSubmit = (ev: FormEvent<HTMLFormElement>) => {
@@ -105,18 +97,13 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
 
   const onVerify = () =>
     run(async () => {
-      const r = await fetch(`${api}/api/v1/tasks/${task.task_id}/verify`, { method: "POST" });
-      if (!r.ok) {
-        const t = await r.text();
-        throw new Error(t || r.statusText);
-      }
+      await postVerifyTask(task.task_id);
     });
 
   const gateOn = task.requester_approval_before_verify !== false;
 
   const wLower = wallet?.toLowerCase() ?? "";
   const reqLower = task.requester_wallet?.toLowerCase().trim();
-  const exeLower = task.executor_wallet?.toLowerCase().trim();
   const isRequester = !!(wLower && reqLower && wLower === reqLower);
 
   const canApproveEvidence =
@@ -263,6 +250,7 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
 }
 
 export function TaskDetailActions({ task }: { task: TaskRow }) {
+  const configured = usePrivyConfigured();
   const terminal = TERMINAL_STATUSES.has(task.status.toLowerCase());
   if (terminal) {
     return (
@@ -276,7 +264,6 @@ export function TaskDetailActions({ task }: { task: TaskRow }) {
     );
   }
 
-  const configured = usePrivyConfigured();
   if (!configured) {
     return (
       <Card className="mt-8 p-5">

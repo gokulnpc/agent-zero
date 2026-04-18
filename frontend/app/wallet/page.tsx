@@ -4,7 +4,7 @@ import { WalletDashboard } from "@/components/wallet/WalletDashboard";
 export default function WalletPage() {
   return (
     <div>
-      <Topbar title="Wallet" showSearch={false} />
+      <Topbar title="Wallet" />
       <WalletDashboard />
     </div>
   );

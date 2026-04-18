@@ -48,7 +48,7 @@ export function LifecycleBarDynamic({ status }: Props) {
         </div>
       ) : null}
       <div className="flex min-w-0 items-center overflow-x-auto rounded-2xl border border-az-stroke bg-white/[0.03] px-4 py-4 sm:px-5">
-      {LABELS.map((label, i) => {
+        {LABELS.map((label, i) => {
         let state: "done" | "active" | "todo";
         if (fi === "all") {
           state = "done";
@@ -94,7 +94,7 @@ export function LifecycleBarDynamic({ status }: Props) {
             ) : null}
           </div>
         );
-      })}
+        })}
       </div>
     </div>
   );

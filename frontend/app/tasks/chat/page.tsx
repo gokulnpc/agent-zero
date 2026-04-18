@@ -6,7 +6,7 @@ import { ChatTaskPanel } from "@/components/tasks/ChatTaskPanel";
 export default function ChatTaskPage() {
   return (
     <div className="w-full space-y-8">
-      <Topbar title="Create with AI" showSearch={false} />
+      <Topbar title="Create with AI" />
 
       <section className="space-y-3 rounded-az border border-az-stroke-2 bg-white/[0.02] p-6 az-animate-fade-up">
         <p className="text-sm font-medium text-[#cdf56a]">Natural language → task draft</p>

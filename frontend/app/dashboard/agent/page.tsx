@@ -6,7 +6,7 @@ import { Topbar } from "@/components/shell/Topbar";
 export default function AgentDashboardPage() {
   return (
     <div className="max-w-2xl space-y-4">
-      <Topbar title="Agent dashboard" showSearch={false} />
+      <Topbar title="Agent dashboard" />
       <Card className="p-5">
         <p className="text-sm leading-relaxed text-az-muted-2">
           Agent-specific metrics and registrations. Browse the public{" "}
