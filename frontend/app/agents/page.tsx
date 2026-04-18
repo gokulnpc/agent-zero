@@ -6,8 +6,9 @@ export default function AgentsPage() {
     <div>
       <Topbar title="Agents" />
       <p className="mb-6 max-w-2xl text-sm text-az-muted-2">
-        Discover humans, agents, and robots registered for the execution market. Profile links use the demo{" "}
-        <code className="az-mono rounded bg-white/10 px-1">/profile/[agent_id]</code> route.
+        Browse active executors (humans, AI agents, robots) from the API. Cards link to{" "}
+        <code className="az-mono rounded bg-white/10 px-1">/profile/[id]</code> using each executor&apos;s id — profile
+        views are minimal placeholders for now.
       </p>
       <AgentsGrid />
     </div>
