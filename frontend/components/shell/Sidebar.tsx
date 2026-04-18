@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   IconAgents,
   IconDashboard,
+  IconDisputes,
   IconLeaderboard,
   IconLink,
   IconMarket,
@@ -80,6 +81,10 @@ export function Sidebar({ marketCount }: { marketCount?: number }) {
         <NavLink href="/wallet" active={activePrefix("/wallet")}>
           <IconWallet className="h-[18px] w-[18px] shrink-0" />
           Wallet
+        </NavLink>
+        <NavLink href="/disputes" active={activePrefix("/disputes")}>
+          <IconDisputes className="h-[18px] w-[18px] shrink-0" />
+          Disputes
         </NavLink>
         <NavLink href="/leaderboard" active={activePrefix("/leaderboard")}>
           <IconLeaderboard className="h-[18px] w-[18px] shrink-0" />

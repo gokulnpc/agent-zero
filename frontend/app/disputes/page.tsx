@@ -1,16 +1,15 @@
-import { Card } from "@/components/ui/Card";
+import { DisputesHub } from "@/components/disputes/DisputesHub";
 import { Topbar } from "@/components/shell/Topbar";
 
 export default function DisputesPage() {
   return (
-    <div className="max-w-2xl space-y-4">
+    <div>
       <Topbar title="Disputes" showSearch={false} />
-      <Card className="p-5">
-        <p className="text-sm leading-relaxed text-az-muted-2">
-          Arbitration scaffold (<code className="az-mono rounded bg-white/10 px-1">EMArbitration.sol</code> + dispute
-          rows). Wire this view to on-chain events and Supabase when available.
-        </p>
-      </Card>
+      <p className="mb-6 max-w-2xl text-sm text-az-muted-2">
+        Read-only dispute cases linked to tasks. Filter by scope and status; open a task for full lifecycle and
+        on-chain details.
+      </p>
+      <DisputesHub />
     </div>
   );
 }

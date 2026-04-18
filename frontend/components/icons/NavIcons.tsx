@@ -90,6 +90,22 @@ export function IconLeaderboard(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** Scales — disputes / arbitration nav. */
+export function IconDisputes(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden {...props}>
+      <path
+        d="M12 22a7 7 0 007-7h-5a2 2 0 01-4 0H5a7 7 0 007 7z"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M12 12V2M9 5l3 3 3-3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function IconLink(props: SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden {...props}>

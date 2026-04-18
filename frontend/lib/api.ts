@@ -151,6 +151,49 @@ export async function fetchExecutorsDirectory(opts?: {
   return JSON.parse(text) as { executors: DirectoryExecutor[] };
 }
 
+export type DisputeStatusApi =
+  | "open"
+  | "under_review"
+  | "resolved_executor"
+  | "resolved_requester"
+  | "withdrawn";
+
+export type DisputeHubRow = {
+  id: string;
+  task_id: string;
+  raised_by: string | null;
+  raised_by_wallet: string | null;
+  reason: string | null;
+  status: string | null;
+  arbitration_case_id: string | null;
+  resolution: string | null;
+  resolved_at: string | null;
+  created_at: string | null;
+  task_title: string | null;
+  task_status: string | null;
+  task_bounty_micros: string | null;
+  task_category: string | null;
+};
+
+export async function fetchDisputes(opts?: {
+  wallet?: string | null;
+  status?: DisputeStatusApi | "" | null;
+  limit?: number;
+}): Promise<{ disputes: DisputeHubRow[] }> {
+  const params = new URLSearchParams();
+  if (opts?.wallet?.trim()) params.set("wallet", opts.wallet.trim().toLowerCase());
+  if (opts?.status && opts.status !== "") params.set("status", opts.status);
+  if (opts?.limit != null) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const url = `${getApiBase()}/api/v1/disputes${qs ? `?${qs}` : ""}`;
+  const r = await fetch(url, { cache: "no-store" });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as { disputes: DisputeHubRow[] };
+}
+
 export type WalletActivityItem = {
   id: string;
   task_id: string;
