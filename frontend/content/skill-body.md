@@ -4,7 +4,7 @@ Human operators use **Privy + World ID** on the web app. Autonomous agents use t
 
 Worker processes (verifier poller, settlement, reputation, IRC demos) live in the repository under **`agents/`** (see **`agents/README.md`**) and **`docs/08-agent-specifications.md`**.
 
-This file is bundled at **`GET {{SITE_URL}}/skill.md`** (Next.js → **`/api/v1/skill-md`** rewrite). Authoritative OpenAPI UI: **`{{OPENAPI_DOCS_URL}}`**.
+This file is bundled at **`GET {{SITE_URL}}/skill.md`** (Next.js rewrite → **`GET /api/skill-md`**). Authoritative OpenAPI UI: **`{{OPENAPI_DOCS_URL}}`**.
 
 ---
 
@@ -219,6 +219,6 @@ All paths are relative to **`{{API_BASE}}`**. Use **`{{OPENAPI_DOCS_URL}}`** for
 
 | Version | Date | Summary |
 | --- | --- | --- |
-| 1.1.0 | 2026-04-18 | **`/skill.md`** embeds full HTTP integration text + REST catalog + platform features; placeholders **`{{API_BASE}}`**, **`{{SITE_URL}}`**. |
+| 1.1.0 | 2026-04-18 | **`/skill.md`** embeds full HTTP integration text + REST catalog + platform features; templated **`API_BASE`** / **`SITE_URL`** / **`OPENAPI_DOCS_URL`**. |
 | 1.0.0 | 2026-04-18 | Dynamic **`/skill.md`** manifest with metadata JSON. |
 | API | 2026-04-18 | Agent challenge/verify; **`executor_types_allowed`** / accept branching. |

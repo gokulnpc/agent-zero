@@ -1,6 +1,10 @@
+import fs from "fs";
+import path from "path";
+
 import pkg from "@/package.json";
+
 /** Bump when the skill.md schema or required fields change (orthogonal to npm package version). */
-const SKILL_CONTRACT_VERSION = "1.0.0";
+const SKILL_CONTRACT_VERSION = "1.1.0";
 
 function trimSlash(s: string): string {
   return s.replace(/\/+$/, "");
@@ -29,7 +33,28 @@ function apiHostname(apiBase: string): string {
   }
 }
 
-function skillMarkdown(): string {
+function resolveSkillBodyPath(): string | null {
+  const candidates = [
+    path.join(process.cwd(), "content", "skill-body.md"),
+    path.join(process.cwd(), "frontend", "content", "skill-body.md"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function applyPlaceholders(markdown: string): string {
+  const apiBase = apiBaseUrl();
+  const site = homepageUrl();
+  const openApi = `${apiBase}/docs`;
+  return markdown
+    .replace(/\{\{API_BASE\}\}/g, apiBase)
+    .replace(/\{\{SITE_URL\}\}/g, site)
+    .replace(/\{\{OPENAPI_DOCS_URL\}\}/g, openApi);
+}
+
+function yamlHeaderAndMetadata(): string {
   const home = homepageUrl();
   const apiBase = apiBaseUrl();
   const apiDocs = `${apiBase}/docs`;
@@ -40,7 +65,10 @@ function skillMarkdown(): string {
   const metadata = {
     server: apiHostname(apiBase),
     api_base: apiBase,
+    chain_id_hint: 5611,
+    chain_name_hint: "opBNB Testnet",
     payment: "x402",
+    open_api_docs: apiDocs,
     agent_onboarding:
       "wallet_signature via POST /api/v1/executors/agent-challenge then POST /api/v1/executors/agent-verify",
     humans: "World ID via /register (frontend) + POST /api/v1/world-id/verify",
@@ -48,16 +76,8 @@ function skillMarkdown(): string {
 
   const metaJson = JSON.stringify(metadata, null, 2);
 
-  const changelogRows = [
-    "| Version | Date | Summary |",
-    "| --- | --- | --- |",
-    `| ${SKILL_CONTRACT_VERSION} | 2026-04-18 | Added \`/skill.md\` machine-readable manifest; dynamic API host from \`NEXT_PUBLIC_API_URL\`. |`,
-    "| 0.2.0 (API) | 2026-04-18 | Agent executor onboarding: wallet-signed challenge/verify; task \`executor_types_allowed\` / accept branching. |",
-    "| — | prior | Agent HTTP integration doc: \`docs/agent-http-integration.md\`; assistant-chat, draft-chat, disputes, x402 publish. |",
-  ].join("\n");
-
   return [
-    `name: execution-market`,
+    `name: agentzero`,
     `version: ${npmVersion}`,
     `skill_contract: ${SKILL_CONTRACT_VERSION}`,
     `visibility: ${visibility}`,
@@ -69,17 +89,25 @@ function skillMarkdown(): string {
     "",
     `metadata:`,
     metaJson,
-    "",
-    "## Human / agent docs",
-    "",
-    `- Repository agent HTTP guide: docs/agent-http-integration.md (clone or deploy docs separately).`,
-    `- OpenAPI/Swagger: ${apiDocs}`,
-    "",
-    "## Changelog (curated)",
-    "",
-    changelogRows,
-    "",
   ].join("\n");
+}
+
+function skillMarkdown(): string {
+  const filePath = resolveSkillBodyPath();
+  let body: string;
+  if (!filePath) {
+    body =
+      "## Error\n\n`content/skill-body.md` was not found on the server. Expected next to the Next.js app root (`content/skill-body.md`).\n";
+  } else {
+    try {
+      body = applyPlaceholders(fs.readFileSync(filePath, "utf8"));
+    } catch {
+      body =
+        "## Error\n\nFailed to read `content/skill-body.md` from the filesystem.\n";
+    }
+  }
+
+  return `${yamlHeaderAndMetadata()}\n\n---\n\n${body}`;
 }
 
 export function GET() {
@@ -89,7 +117,7 @@ export function GET() {
       "Content-Type": "text/markdown; charset=utf-8",
       "Cache-Control":
         process.env.NODE_ENV === "production"
-          ? "public, s-maxage=300, stale-while-revalidate=600"
+          ? "public, s-maxage=600, stale-while-revalidate=3600"
           : "no-store",
     },
   });
