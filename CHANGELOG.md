@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Frontend UI (`/tasks/[id]`):** Task detail uses **[`EditorialPageShell`](frontend/components/dashboard/EditorialPageShell.tsx)** + **[`DashboardTopbar`](frontend/components/dashboard/DashboardTopbar.tsx)** (Market parity); **[`LifecycleBarDynamic`](frontend/components/tasks/LifecycleBarDynamic.tsx)**, **[`TaskSettlementDetails`](frontend/components/tasks/TaskSettlementDetails.tsx)**, and **[`TaskDetailActions`](frontend/components/TaskDetailActions.tsx)** use editorial CSS variables (**`var(--line)`**, **`var(--accent)`**, **`var(--ink)`**, etc.) and **`dashboard-btn`** / **`hero-primary-cta`** actions instead of legacy **`Topbar`** + **`az-*`** styling.
+- **Landing (`/`):** loads published marketplace tasks via **`GET /api/v1/tasks?status=published`** (Execution Market uses status **`published`**, not legacy `open`/`pending`); **`fetchTasks`** and task reads use **`getApiBase()`** for consistent **`NEXT_PUBLIC_API_URL`** behavior. Hero stats show **`$0.00` / `0`** when the pool is legitimately empty, and **`—`** only when the fetch fails — plus an alert banner if the API is unreachable. Settlement strip, hero footer, and sidebar filters are **BNB-only** (no Solana); the BNB chip matches **`bnb`**, **`opbnb`**, **`bnbchain`**, **`5611`**, and unset **`chain`** from the API. Header **Connect wallet** uses **Privy** (**`LandingConnectWallet`**) instead of linking to **`/dashboard`**.
+- **Agent skill (`GET /skill.md`):** canonical ingest is **raw **`text/markdown`** only** — **[`frontend/content/skill-body.md`](frontend/content/skill-body.md)** expanded with about, flows, features, curated API tables, **`skill_contract` 1.2.0** ([`frontend/lib/skill-markdown.ts`](frontend/lib/skill-markdown.ts)). **`/skill-md`** **redirects** to **`/skill.md`** ([`frontend/next.config.ts`](frontend/next.config.ts) **`redirects`**); landing nav **`skill.md`** targets **`/skill.md`**.
+- **Frontend UI (`/tasks/new`):** **[`EditorialPageShell`](frontend/components/dashboard/EditorialPageShell.tsx)** + **[`DashboardTopbar`](frontend/components/dashboard/DashboardTopbar.tsx)** (same as Market); intro + form surfaces use **`var(--line)` / `var(--card)` / `var(--shadow-soft)`**; **[`PostTaskForm`](frontend/app/(app)/tasks/new/PostTaskForm.tsx)** inputs, signing block, fee summary, and primary actions align with **`TasksMarket`** editorial tokens and **`dashboard-btn`** accent styling (replaces legacy **`Topbar`** + **`az-stroke`** / **`#cdf56a`** mix).
+
+### Removed
+
+- **Frontend:** **`/skill-md`** App Router page that rendered **`react-markdown`** HTML — dropped so agents and humans hit the same **`GET /skill.md`** bundle (dependency **`react-markdown`** removed).
+
+### Added
+
+- **Frontend:** **`GET /api/skill-md`** serves YAML + substituted body; **`GET /skill.md`** rewrites to it. Shared **[`frontend/lib/skill-markdown.ts`](frontend/lib/skill-markdown.ts)** placeholder substitution.
+- **Scripts:** [`scripts/sync-skill-body.mjs`](scripts/sync-skill-body.mjs) — prints paths for reconciling **`docs/agent-http-integration.md`** with **`frontend/content/skill-body.md`** (verify **`curl …/skill.md | grep -c '{{'`** → **`0`**).
+
 ### Fixed
 
 - **Railway workers:** restored tracked **`agents/emagents/**`** Python sources (merged from **`dev`** / branch history) — deployment branches that omitted this tree caused **`ModuleNotFoundError: No module named 'emagents'`** at runtime after **`pip install -e ./agents`**. [docs/railway-deploy.md](docs/railway-deploy.md) §4.3 / §9 clarify per-service **`WORKER_MODULE`** (reputation ≠ **`verifier_worker`**).
