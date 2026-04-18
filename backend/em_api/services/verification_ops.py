@@ -10,6 +10,11 @@ from em_api.constants import REP_COMPLETION_DELTA_SCORE
 from em_api.services.chain import ChainService
 from em_api.services.verification import run_pipeline
 
+# EMEscrow.TaskStatus (see contracts/src/EMEscrow.sol)
+_ESCROW_SUBMITTED = 3
+_ESCROW_VERIFIED = 4
+_ESCROW_COMPLETED = 5
+
 
 def evidence_dict_from_items(category: str, items: list[dict]) -> dict[str, Any]:
     ordered = sorted(items, key=lambda x: int(x.get("item_index", 0)))
@@ -117,8 +122,32 @@ def process_verify_for_task(
         ).execute()
         return {"ok": False, "error": f"verification failed: {pipeline.reason}"}
 
-    txv = chain.mark_verified(task_id)
-    chain.wait_for_transaction(txv)
+    on_chain_status = chain.escrow_task_status_uint(task_id)
+
+    if on_chain_status == _ESCROW_COMPLETED:
+        return {"ok": True, "skipped": True, "status": "completed"}
+
+    txv: str | None = None
+    if on_chain_status == _ESCROW_VERIFIED:
+        txv = task.get("on_chain_tx_verify")
+    elif on_chain_status == _ESCROW_SUBMITTED:
+        txv = chain.mark_verified(task_id)
+        chain.wait_for_transaction(txv)
+    elif on_chain_status is None:
+        return {
+            "ok": False,
+            "error": "could not read on-chain escrow task status (check RPC / EM_ESCROW_ADDRESS)",
+        }
+    else:
+        return {
+            "ok": False,
+            "error": f"unexpected on-chain escrow status {on_chain_status}; "
+            f"cannot markVerified (need Submitted={_ESCROW_SUBMITTED})",
+        }
+
+    if txv is None:
+        txv = chain.latest_task_verified_tx_hash(task_id)
+
     now = datetime.now(timezone.utc).isoformat()
     level_db = pipeline.final_level if pipeline.final_level in (
         "l1_auto",
@@ -127,17 +156,51 @@ def process_verify_for_task(
         "l4_arbitration",
     ) else "l2_ai"
 
+    pass_exists = (
+        supa.table("verifications")
+        .select("id")
+        .eq("task_id", task_id)
+        .eq("passed", True)
+        .limit(1)
+        .execute()
+    )
+    insert_passed_row = not (pass_exists.data or [])
+
     if settings.verify_completes_chain:
         txr = chain.release(task_id)
-        supa.table("tasks").update(
-            {
-                "status": "completed",
-                "verified_at": now,
-                "settled_at": now,
-                "on_chain_tx_verify": txv,
-                "on_chain_tx_release": txr,
-            }
-        ).eq("task_id", task_id).execute()
+        upd_completed: dict[str, Any] = {
+            "status": "completed",
+            "verified_at": now,
+            "settled_at": now,
+            "on_chain_tx_release": txr,
+        }
+        if txv:
+            upd_completed["on_chain_tx_verify"] = txv
+        supa.table("tasks").update(upd_completed).eq("task_id", task_id).execute()
+        if insert_passed_row:
+            supa.table("verifications").insert(
+                {
+                    "task_id": task_id,
+                    "evidence_id": evidence_id,
+                    "level": level_db,
+                    "passed": True,
+                    "confidence": 1.0,
+                    "reason": pipeline.reason,
+                    "raw": pipeline.details,
+                }
+            ).execute()
+        record_completion_reputation(supa, task_id, task, txr or "")
+        return {
+            "ok": True,
+            "on_chain_tx_verify": txv,
+            "on_chain_tx_release": txr,
+        }
+
+    upd_verified: dict[str, Any] = {"status": "verified", "verified_at": now}
+    if txv:
+        upd_verified["on_chain_tx_verify"] = txv
+    supa.table("tasks").update(upd_verified).eq("task_id", task_id).execute()
+    if insert_passed_row:
         supa.table("verifications").insert(
             {
                 "task_id": task_id,
@@ -149,29 +212,4 @@ def process_verify_for_task(
                 "raw": pipeline.details,
             }
         ).execute()
-        record_completion_reputation(supa, task_id, task, txr or "")
-        return {
-            "ok": True,
-            "on_chain_tx_verify": txv,
-            "on_chain_tx_release": txr,
-        }
-
-    supa.table("tasks").update(
-        {
-            "status": "verified",
-            "verified_at": now,
-            "on_chain_tx_verify": txv,
-        }
-    ).eq("task_id", task_id).execute()
-    supa.table("verifications").insert(
-        {
-            "task_id": task_id,
-            "evidence_id": evidence_id,
-            "level": level_db,
-            "passed": True,
-            "confidence": 1.0,
-            "reason": pipeline.reason,
-            "raw": pipeline.details,
-        }
-    ).execute()
     return {"ok": True, "on_chain_tx_verify": txv, "on_chain_tx_release": None}

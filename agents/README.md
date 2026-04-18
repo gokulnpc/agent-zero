@@ -9,6 +9,8 @@ pip install -e backend/
 pip install -e agents/
 ```
 
+Split-flow **CLI E2E** (publish → accept → submit → worker verify → settlement): [`scripts/test_agents_split_verify_flow.py`](../scripts/test_agents_split_verify_flow.py) from `backend/` with `PYTHONPATH` including `../agents`.
+
 Run workers (needs repo-root `.env` with Supabase + `EM_AGENT_PRIVATE_KEY`):
 
 | Process | Command |
