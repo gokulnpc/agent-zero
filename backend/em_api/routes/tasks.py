@@ -32,6 +32,7 @@ from em_api.services.verification_ops import (
     record_dispute_loss_reputation,
 )
 from em_api.services.chain import PreflightRejected
+from em_api.services.task_assistant_llm import assistant_chat_turn
 from em_api.services.task_draft_llm import draft_chat_gemini
 from em_api.services.x402_facilitator import settle_payment
 
@@ -86,6 +87,11 @@ class DraftChatMessage(BaseModel):
 
 class DraftChatRequest(BaseModel):
     messages: list[DraftChatMessage] = Field(min_length=1, max_length=30)
+
+
+class AssistantChatRequest(BaseModel):
+    messages: list[DraftChatMessage] = Field(min_length=1, max_length=40)
+    requester_wallet: str = Field(min_length=10, max_length=80)
 
 
 # EMEscrow.TaskStatus enum indices (contracts/src/EMEscrow.sol)
@@ -232,6 +238,45 @@ def draft_chat(body: DraftChatRequest) -> dict[str, Any]:
         return draft_chat_gemini(messages=msgs, api_key=key)
     except RuntimeError as e:
         raise HTTPException(502, detail=str(e)) from e
+
+
+@router.post("/assistant-chat")
+def assistant_chat(body: AssistantChatRequest) -> dict[str, Any]:
+    """
+    Unified assistant: task Q&A (tools), optional create-task draft, pending_actions for client-side txs.
+
+    Requires GEMINI_API_KEY and Supabase. Pass the connected wallet as requester_wallet.
+    """
+    key = (settings.gemini_api_key or "").strip()
+    if not key:
+        raise HTTPException(
+            503,
+            "GEMINI_API_KEY is not configured on the API server; assistant is unavailable.",
+        )
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+    msgs: list[dict[str, str]] = []
+    for m in body.messages:
+        role = m.role.strip().lower()
+        if role not in ("user", "assistant"):
+            role = "user"
+        msgs.append({"role": role, "content": m.content.strip()})
+    try:
+        w = Web3.to_checksum_address(body.requester_wallet.strip())
+    except Exception as e:
+        raise HTTPException(400, "invalid requester_wallet") from e
+    try:
+        return assistant_chat_turn(
+            messages=msgs,
+            requester_wallet=w,
+            supa=supa,
+            api_key=key,
+        )
+    except RuntimeError as e:
+        raise HTTPException(502, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("")

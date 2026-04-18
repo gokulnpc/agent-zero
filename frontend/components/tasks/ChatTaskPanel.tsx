@@ -2,14 +2,20 @@
 
 import Link from "next/link";
 import { usePrivy } from "@privy-io/react-auth";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { usePrivyConfigured } from "@/app/providers";
 import { BtnPrimary } from "@/components/ui/Button";
 import {
   type ChatMessage,
+  type PendingAction,
   type TaskDraftFromApi,
-  postDraftChat,
+  postAcceptTask,
+  postApproveEvidence,
+  postAssistantChat,
+  postOpenDispute,
+  postVerifyTask,
+  fetchTask,
   type TaskCreateBody,
 } from "@/lib/api";
 import { usePublishTask } from "@/lib/use-publish-task";
@@ -64,6 +70,20 @@ function draftToBody(draft: TaskDraftFromApi, wallet: string): TaskCreateBody {
   return body;
 }
 
+const TK_RE = /\btk_[a-fA-F0-9]+\b/g;
+
+function extractTaskIds(msgs: ChatMessage[]): string[] {
+  const s = new Set<string>();
+  for (const m of msgs) {
+    TK_RE.lastIndex = 0;
+    let mm: RegExpExecArray | null;
+    while ((mm = TK_RE.exec(m.content)) !== null) {
+      s.add(mm[0]);
+    }
+  }
+  return [...s];
+}
+
 export function ChatTaskPanel() {
   const privyOk = usePrivyConfigured();
   const { authenticated, login } = usePrivy();
@@ -81,38 +101,79 @@ export function ChatTaskPanel() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [draft, setDraft] = useState<TaskDraftFromApi | null>(null);
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatErr, setChatErr] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
   const [skipPayment, setSkipPayment] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const lastStatusRef = useRef<Map<string, string>>(new Map());
 
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }));
   }, []);
 
+  const watchedTaskIds = useMemo(() => extractTaskIds(messages), [messages]);
+
+  useEffect(() => {
+    if (watchedTaskIds.length === 0) return;
+    let cancelled = false;
+    const poll = async () => {
+      for (const tid of watchedTaskIds) {
+        try {
+          const t = await fetchTask(tid);
+          const st = String(t.status ?? "");
+          const prev = lastStatusRef.current.get(tid);
+          lastStatusRef.current.set(tid, st);
+          if (prev !== undefined && prev !== st && !cancelled) {
+            setMessages((prevMsgs) => [
+              ...prevMsgs,
+              {
+                role: "assistant",
+                content: `Update: ${tid} is now “${st}”. Open the task page for details.`,
+              },
+            ]);
+            scrollToBottom();
+          }
+        } catch {
+          /* ignore transient errors */
+        }
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 50_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [watchedTaskIds, scrollToBottom]);
+
   const sendUserMessage = useCallback(async () => {
     const trimmed = input.trim();
-    if (!trimmed || chatBusy) return;
+    if (!trimmed || chatBusy || !normalizedWallet) return;
     setChatErr(null);
     setInput("");
     const userMsg: ChatMessage = { role: "user", content: trimmed };
     const next = [...messages, userMsg];
     setMessages(next);
     setDraft(null);
+    setPendingActions([]);
     scrollToBottom();
     setChatBusy(true);
     try {
-      const res = await postDraftChat(next);
+      const res = await postAssistantChat(next, normalizedWallet);
       setMessages([...next, { role: "assistant", content: res.assistant_message }]);
       setDraft(res.draft);
+      setPendingActions(res.pending_actions ?? []);
       scrollToBottom();
     } catch (e) {
-      setChatErr(e instanceof Error ? e.message : "Draft request failed");
+      setChatErr(e instanceof Error ? e.message : "Assistant request failed");
       setMessages(next);
     } finally {
       setChatBusy(false);
     }
-  }, [input, messages, chatBusy, scrollToBottom]);
+  }, [input, messages, chatBusy, normalizedWallet, scrollToBottom]);
 
   const onPublishDraft = useCallback(async () => {
     if (!draft || !normalizedWallet) return;
@@ -121,6 +182,37 @@ export function ChatTaskPanel() {
     const body = draftToBody(draft, normalizedWallet);
     await publish(body, { skipPayment: devSkipAllowed && skipPayment });
   }, [draft, normalizedWallet, publish, clearResult, setErr, devSkipAllowed, skipPayment]);
+
+  const runPendingAction = useCallback(
+    async (index: number) => {
+      const a = pendingActions[index];
+      if (!a || !normalizedWallet) return;
+      setActionErr(null);
+      setActionBusy(String(index));
+      try {
+        if (a.type === "approve_evidence") {
+          await postApproveEvidence(a.task_id, { wallet: normalizedWallet });
+        } else if (a.type === "open_dispute") {
+          await postOpenDispute(a.task_id, { wallet: normalizedWallet, reason: a.reason });
+        } else if (a.type === "verify_release") {
+          await postVerifyTask(a.task_id);
+        } else if (a.type === "accept_task") {
+          await postAcceptTask(a.task_id, { executor_wallet: normalizedWallet });
+        }
+        setPendingActions((prev) => prev.filter((_, i) => i !== index));
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: `Done: ${a.type.replace(/_/g, " ")} for ${a.task_id}.` },
+        ]);
+        scrollToBottom();
+      } catch (e) {
+        setActionErr(e instanceof Error ? e.message : "Action failed");
+      } finally {
+        setActionBusy(null);
+      }
+    },
+    [normalizedWallet, pendingActions, scrollToBottom],
+  );
 
   const feeHint = useMemo(() => {
     if (!draft) return null;
@@ -170,15 +262,17 @@ export function ChatTaskPanel() {
   return (
     <div className="flex min-h-[480px] flex-col gap-4">
       <div className="rounded-[14px] border border-az-stroke-2 bg-white/[0.03] px-4 py-3 text-xs text-az-muted-2">
-        <span className="font-semibold text-az-text">Network:</span> opBNB Testnet (chain 5611). Authorization uses MockUSDC
-        EIP-3009 to the escrow contract—same flow as Post a task.
+        <span className="font-semibold text-az-text">Network:</span> opBNB Testnet (chain 5611). Ask for task status,
+        list your tasks, approve evidence, accept, verify, or describe a new bounty. Sensitive steps use your
+        connected wallet—the assistant only suggests actions you confirm.
       </div>
 
       <div className="min-h-[280px] flex-1 space-y-3 overflow-y-auto rounded-[14px] border border-az-stroke-2 bg-black/[0.2] p-4">
         {messages.length === 0 ? (
           <p className="text-sm text-az-muted-2">
-            Describe what you need done, where it applies, and how much USDC you want to offer. The assistant will draft a
-            task you can sign and publish.
+            Try: &quot;list my tasks&quot;, &quot;what&apos;s the status of tk_…&quot;, or describe a new task to
+            draft. Mention a <code className="rounded bg-black/30 px-1">tk_</code> id to get periodic status updates
+            while this page is open.
           </p>
         ) : null}
         {messages.map((m, idx) => (
@@ -220,6 +314,39 @@ export function ChatTaskPanel() {
         ) : null}
         <div ref={bottomRef} />
       </div>
+
+      {pendingActions.length > 0 ? (
+        <div className="rounded-[14px] border border-az-stroke-2 bg-white/[0.03] p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-az-muted">Suggested actions</p>
+          <p className="mt-1 text-xs text-az-muted-2">
+            Confirm only if you intend to submit this on-chain / API call with your wallet where required.
+          </p>
+          <ul className="mt-3 space-y-3">
+            {pendingActions.map((a, i) => {
+              const busy = actionBusy === String(i);
+              return (
+                <li
+                  key={`${a.type}-${a.task_id}-${i}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-az-stroke-2 bg-black/[0.15] px-3 py-2"
+                >
+                  <span className="font-mono text-xs text-az-text">
+                    {a.type.replace(/_/g, " ")} · {a.task_id}
+                  </span>
+                  <BtnPrimary
+                    type="button"
+                    className="!min-h-9 !px-4 !py-2 !text-xs"
+                    disabled={busy}
+                    onClick={() => void runPendingAction(i)}
+                  >
+                    {busy ? "Working…" : "Confirm"}
+                  </BtnPrimary>
+                </li>
+              );
+            })}
+          </ul>
+          {actionErr ? <p className="mt-2 text-sm text-amber-300/90">{actionErr}</p> : null}
+        </div>
+      ) : null}
 
       {draft ? (
         <div className="rounded-[14px] border border-[rgba(182,242,74,0.25)] bg-white/[0.03] p-4">
@@ -285,7 +412,7 @@ export function ChatTaskPanel() {
           id="chat-input"
           rows={3}
           className="w-full rounded-[14px] border border-az-stroke-2 bg-white/[0.04] px-4 py-3 font-serif text-[15px] text-az-text outline-none placeholder:text-az-muted focus:border-[rgba(182,242,74,0.35)]"
-          placeholder="e.g. Hire someone to photograph the sky in Miami for 0.05 USDC"
+          placeholder="e.g. List my tasks — or check status of tk_…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {

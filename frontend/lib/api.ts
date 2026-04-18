@@ -83,6 +83,62 @@ export async function postDraftChat(messages: ChatMessage[]): Promise<DraftChatR
   return JSON.parse(text) as DraftChatResponse;
 }
 
+/** Server-validated mutations the UI should confirm and execute via existing REST + wallet. */
+export type PendingAction =
+  | { type: "approve_evidence"; task_id: string }
+  | { type: "open_dispute"; task_id: string; reason: string }
+  | { type: "verify_release"; task_id: string }
+  | { type: "accept_task"; task_id: string };
+
+export type AssistantChatResponse = {
+  assistant_message: string;
+  needs_clarification: boolean;
+  draft: TaskDraftFromApi | null;
+  pending_actions: PendingAction[];
+};
+
+export async function postAssistantChat(
+  messages: ChatMessage[],
+  requester_wallet: string,
+): Promise<AssistantChatResponse> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/assistant-chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages, requester_wallet }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as AssistantChatResponse;
+}
+
+export async function postAcceptTask(
+  taskId: string,
+  body: { executor_wallet: string; executor_erc8004_id?: number },
+): Promise<unknown> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/${encodeURIComponent(taskId)}/accept`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      executor_wallet: body.executor_wallet,
+      executor_erc8004_id: body.executor_erc8004_id ?? 0,
+    }),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  return JSON.parse(text) as unknown;
+}
+
+export async function postVerifyTask(taskId: string): Promise<unknown> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/${encodeURIComponent(taskId)}/verify`, {
+    method: "POST",
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  return JSON.parse(text) as unknown;
+}
+
 export type CreateTaskResponse = {
   task_id: string;
   on_chain_tx_publish?: string;
