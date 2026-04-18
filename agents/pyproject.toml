@@ -17,6 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+demo = [
+  "rich>=13.7.0",
+]
 realtime = [
   "websockets>=12.0",
 ]
