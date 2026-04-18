@@ -12,6 +12,9 @@ export type TaskRow = {
   status: string;
   bounty_micros?: string | number;
   instructions?: string;
+  updated_at?: string | null;
+  on_chain_tx_release?: string | null;
+  on_chain_tx_publish?: string | null;
 };
 
 const CAT_META: Record<string, { hue: number; glyph: string }> = {

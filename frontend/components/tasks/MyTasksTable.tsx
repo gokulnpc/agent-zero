@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 
 import { formatCategoryLabel } from "@/lib/task-styles";
 import type { TaskRow } from "@/components/tasks/TasksMarket";
+import { explorerTxUrl, shortTxHash } from "@/lib/explorer";
 
 const CAT_META: Record<string, { hue: number; glyph: string }> = {
   presence:  { hue: 145, glyph: "◉" },
@@ -30,6 +31,17 @@ function formatBounty(micros: string | number | undefined) {
   const n = typeof micros === "string" ? Number(micros) : micros;
   if (Number.isNaN(n)) return String(micros);
   return (n / 1_000_000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function formatUpdated(iso: string | null | undefined) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+  } catch {
+    return "—";
+  }
 }
 
 type TabId = "all" | "published" | "in_progress" | "completed" | "disputed";
@@ -230,6 +242,10 @@ export function MyTasksTable({ tasks }: { tasks: TaskRow[] }) {
 
           {filtered.map((t, i) => {
             const ref = taskCatalogRef(t.task_id);
+            const completedTx =
+              t.status?.toLowerCase() === "completed"
+                ? t.on_chain_tx_release || t.on_chain_tx_publish
+                : null;
             return (
               <Link
                 key={t.task_id}
@@ -271,6 +287,20 @@ export function MyTasksTable({ tasks }: { tasks: TaskRow[] }) {
                 </div>
                 <div className="min-w-0">
                   <StatusPill status={t.status} />
+                  {completedTx ? (
+                    <button
+                      type="button"
+                      title={completedTx}
+                      className="az-mono mt-1 block max-w-full truncate text-left text-[10px] text-[color:var(--accent)] underline-offset-2 hover:underline"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        window.open(explorerTxUrl(completedTx), "_blank", "noopener,noreferrer");
+                      }}
+                    >
+                      {shortTxHash(completedTx)}
+                    </button>
+                  ) : null}
                 </div>
                 <div className="flex justify-end">
                   <span

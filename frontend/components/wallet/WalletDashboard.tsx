@@ -5,6 +5,8 @@ import { useAccount, useBalance, useReadContract, useWaitForTransactionReceipt, 
 
 import { usePrivyConfigured } from "@/app/providers";
 import { Card } from "@/components/ui/Card";
+import { fetchWalletActivity, fetchWalletEscrowLocked, type WalletActivityItem } from "@/lib/api";
+import { explorerTxUrl, shortTxHash } from "@/lib/explorer";
 import { getFaucetMintAmount, mockUsdcAbi } from "@/lib/mock-usdc-abi";
 import { getMockUsdcAddressEnv } from "@/lib/x402-eip3009";
 
@@ -19,6 +21,47 @@ function fmtUsdcMicros(micros: bigint | undefined) {
   if (micros == null) return "—";
   const v = Number(micros) / 1_000_000;
   return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+function fmtMicrosDecimalString(s: string): string {
+  try {
+    return fmtUsdcMicros(BigInt(s));
+  } catch {
+    return "—";
+  }
+}
+
+type ActivityFilter = "all" | "earned" | "spent" | "escrow";
+
+const ACTIVITY_FILTERS: { key: ActivityFilter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "earned", label: "Earned" },
+  { key: "spent", label: "Spent" },
+  { key: "escrow", label: "Escrow" },
+];
+
+function kindLabel(kind: string): string {
+  const m: Record<string, string> = {
+    publish: "Publish task",
+    x402_settle: "x402 settle",
+    accept: "Accept",
+    submit: "Submit",
+    verify: "Verify",
+    release: "Release / payout",
+    refund: "Refund",
+  };
+  return m[kind] ?? kind;
+}
+
+function fmtActivityWhen(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+  } catch {
+    return "—";
+  }
 }
 
 function IconCoin() {
@@ -74,6 +117,16 @@ export function WalletDashboard() {
   const [mintTxHash, setMintTxHash] = useState<`0x${string}` | undefined>();
   const [mintErr, setMintErr] = useState<string | null>(null);
 
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("all");
+  const [activityItems, setActivityItems] = useState<WalletActivityItem[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+
+  const [escrowLockedMicros, setEscrowLockedMicros] = useState<string | null>(null);
+  const [escrowTaskCount, setEscrowTaskCount] = useState(0);
+  const [escrowLoading, setEscrowLoading] = useState(false);
+  const [escrowError, setEscrowError] = useState<string | null>(null);
+
   const { isLoading: isConfirming, isSuccess: mintConfirmed } = useWaitForTransactionReceipt({
     hash: mintTxHash,
   });
@@ -84,6 +137,63 @@ export function WalletDashboard() {
     setMintTxHash(undefined);
     setMintErr(null);
   }, [mintConfirmed, mintTxHash, refetchUsdc]);
+
+  useEffect(() => {
+    if (!address) {
+      setActivityItems([]);
+      setActivityError(null);
+      return;
+    }
+    let cancelled = false;
+    setActivityLoading(true);
+    setActivityError(null);
+    void fetchWalletActivity(address, { limit: 50 })
+      .then((res) => {
+        if (!cancelled) setActivityItems(res.items);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setActivityError(e instanceof Error ? e.message : "Failed to load activity");
+      })
+      .finally(() => {
+        if (!cancelled) setActivityLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [address]);
+
+  useEffect(() => {
+    if (!address) {
+      setEscrowLockedMicros(null);
+      setEscrowTaskCount(0);
+      setEscrowError(null);
+      return;
+    }
+    let cancelled = false;
+    setEscrowLoading(true);
+    setEscrowError(null);
+    void fetchWalletEscrowLocked(address)
+      .then((res) => {
+        if (!cancelled) {
+          setEscrowLockedMicros(res.locked_micros);
+          setEscrowTaskCount(res.task_count);
+        }
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setEscrowError(e instanceof Error ? e.message : "Failed to load escrow total");
+      })
+      .finally(() => {
+        if (!cancelled) setEscrowLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [address]);
+
+  const filteredActivity = useMemo(() => {
+    if (activityFilter === "all") return activityItems;
+    return activityItems.filter((it) => it.bucket === activityFilter);
+  }, [activityItems, activityFilter]);
 
   const onMint = useCallback(async () => {
     if (!mockUsdc || !address) return;
@@ -157,12 +267,21 @@ export function WalletDashboard() {
             className="text-[clamp(28px,4vw,40px)] font-normal tabular-nums leading-none tracking-[-0.02em] text-[color:var(--ink)]"
             style={{ fontFamily: "var(--font-instrument-serif), ui-serif, Georgia, serif" }}
           >
-            —
+            {escrowLoading ? "…" : escrowError ? "—" : `${fmtMicrosDecimalString(escrowLockedMicros ?? "0")} USDC`}
           </div>
-          <div className="mt-1 text-[13px] text-[color:var(--ink-2)]">From indexer / contract (soon)</div>
-          <span className="az-mono mt-2 inline-flex rounded-full border border-[color:var(--line)] bg-[color:var(--bg-2)] px-2 py-0.5 text-[11px] font-semibold text-[color:var(--accent-2)]">
-            Placeholder
-          </span>
+          <div className="mt-1 text-[13px] text-[color:var(--ink-2)]">
+            {!escrowLoading && !escrowError
+              ? `Requester totals · ${escrowTaskCount} task${escrowTaskCount === 1 ? "" : "s"} · DB snapshot`
+              : "Tasks you publish as requester (bounty + fee)"}
+          </div>
+          {escrowError ? (
+            <p className="mt-2 text-[11px] leading-snug text-[color:var(--danger)] [text-wrap:pretty]">{escrowError}</p>
+          ) : null}
+          {!escrowLoading && !escrowError ? (
+            <span className="az-mono mt-2 inline-flex rounded-full border border-[color:var(--line)] bg-[color:var(--bg-2)] px-2 py-0.5 text-[11px] font-semibold text-[color:var(--accent)]">
+              Live
+            </span>
+          ) : null}
         </Card>
 
         <Card className="dashboard-reveal dashboard-reveal-d3 relative overflow-hidden p-6 shadow-[var(--shadow-soft)]">
@@ -251,24 +370,77 @@ export function WalletDashboard() {
             Transaction history
           </h3>
           <div className="flex max-w-full gap-0.5 overflow-x-auto rounded-full border border-[color:var(--line)] bg-[color:var(--bg-2)] p-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {["All", "Earned", "Spent", "Escrow"].map((x, i) => (
+            {ACTIVITY_FILTERS.map(({ key, label }) => (
               <button
-                key={x}
+                key={key}
                 type="button"
+                onClick={() => setActivityFilter(key)}
                 className={`rounded-full px-3 py-1.5 text-[11px] font-semibold ${
-                  i === 0
+                  activityFilter === key
                     ? "bg-[color:var(--card)] text-[color:var(--ink)] shadow-[0_1px_2px_color-mix(in_oklab,var(--ink)_12%,transparent)]"
                     : "text-[color:var(--mute)] hover:text-[color:var(--ink)]"
                 }`}
               >
-                {x}
+                {label}
               </button>
             ))}
           </div>
         </div>
-        <div className="px-5 pb-5 pt-3 text-sm leading-relaxed text-[color:var(--ink-2)]">
-          Connect an indexer or subgraph to list transfers. Placeholder rows match the Agent Zero mockup flow (x402,
-          escrow).
+        <div className="px-5 pb-5 pt-3">
+          {activityLoading ? (
+            <p className="text-sm leading-relaxed text-[color:var(--ink-2)]">Loading activity…</p>
+          ) : activityError ? (
+            <p className="text-sm leading-relaxed text-[color:var(--danger)] [text-wrap:pretty]">{activityError}</p>
+          ) : filteredActivity.length === 0 ? (
+            <p className="text-sm leading-relaxed text-[color:var(--ink-2)] [text-wrap:pretty]">
+              {activityItems.length === 0
+                ? "No on-chain task activity yet. Publish or accept tasks to see escrow and settlement txs here."
+                : "Nothing in this filter. Try All or another tab."}
+            </p>
+          ) : (
+            <div className="max-h-[min(420px,50vh)] overflow-auto rounded-xl border border-[color:var(--line)] bg-[color:var(--bg-2)]">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead className="sticky top-0 z-[1] border-b border-[color:var(--line)] bg-[color:var(--card)]">
+                  <tr className="az-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[color:var(--mute)]">
+                    <th className="px-3 py-2.5 font-semibold">Type</th>
+                    <th className="px-3 py-2.5 font-semibold">Task</th>
+                    <th className="hidden sm:table-cell px-3 py-2.5 font-semibold">When</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Tx</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredActivity.map((row) => (
+                    <tr key={row.id} className="border-b border-[color:var(--line-2)] last:border-0">
+                      <td className="px-3 py-2.5 align-top text-[color:var(--ink)]">
+                        <span className="font-medium">{kindLabel(row.kind)}</span>
+                        <span className="mt-0.5 block text-[11px] capitalize text-[color:var(--mute)]">
+                          {row.role} · {row.bucket}
+                        </span>
+                      </td>
+                      <td className="max-w-[200px] px-3 py-2.5 align-top text-[color:var(--ink-2)]">
+                        <span className="line-clamp-2" title={row.title}>
+                          {row.title || row.task_id}
+                        </span>
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2.5 align-top text-[color:var(--mute)] sm:table-cell">
+                        {fmtActivityWhen(row.occurred_at)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-top">
+                        <a
+                          href={explorerTxUrl(row.tx_hash)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="az-mono text-[12px] font-medium text-[color:var(--accent)] underline-offset-2 hover:underline"
+                        >
+                          {shortTxHash(row.tx_hash)}
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </Card>
     </>
