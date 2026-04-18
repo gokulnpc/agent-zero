@@ -58,6 +58,58 @@ class Settings(BaseSettings):
     greenfield_chain_id: int = Field(default=5600, validation_alias="GREENFIELD_CHAIN_ID")
     use_greenfield_upload: bool = Field(default=False, validation_alias="USE_GREENFIELD_UPLOAD")
 
+    # Split verifier / settlement / reputation workers (see agents/emagents).
+    verify_completes_chain: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("VERIFY_COMPLETES_CHAIN"),
+        description="If false, POST /verify marks verified only; settlement worker calls release.",
+    )
+    settlement_poll_interval_sec: float = Field(
+        default=5.0,
+        validation_alias=AliasChoices("SETTLEMENT_POLL_INTERVAL_SEC"),
+    )
+    settlement_batch_limit: int = Field(default=20, validation_alias=AliasChoices("SETTLEMENT_BATCH_LIMIT"))
+    verifier_poll_interval_sec: float = Field(
+        default=10.0,
+        validation_alias=AliasChoices("VERIFIER_POLL_INTERVAL_SEC"),
+    )
+    verifier_use_realtime: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("VERIFIER_USE_REALTIME"),
+        description="Uses async Supabase realtime (requires project Realtime enabled).",
+    )
+    reputation_poll_interval_sec: float = Field(
+        default=5.0,
+        validation_alias=AliasChoices("REPUTATION_POLL_INTERVAL_SEC"),
+    )
+
+    # IRC / demo agents
+    irc_server: str = Field(default="127.0.0.1", validation_alias=AliasChoices("IRC_SERVER"))
+    irc_port: int = Field(default=6697, validation_alias=AliasChoices("IRC_PORT"))
+    irc_tls: bool = Field(default=False, validation_alias=AliasChoices("IRC_TLS"))
+    irc_nickname: str = Field(default="em-relay", validation_alias=AliasChoices("IRC_NICKNAME"))
+    irc_password: str = Field(default="", validation_alias=AliasChoices("IRC_PASSWORD"))
+    irc_channels: str = Field(
+        default="#em-announce,#em-tasks-a2a",
+        validation_alias=AliasChoices("IRC_CHANNELS"),
+    )
+    demo_buyer_wallet: str = Field(default="", validation_alias=AliasChoices("DEMO_BUYER_WALLET"))
+    demo_buyer_requester_erc8004_id: int = Field(
+        default=0,
+        validation_alias=AliasChoices("DEMO_BUYER_REQUESTER_ERC8004_ID"),
+    )
+    demo_executor_wallet: str = Field(default="", validation_alias=AliasChoices("DEMO_EXECUTOR_WALLET"))
+    demo_executor_erc8004_id: int = Field(
+        default=0,
+        validation_alias=AliasChoices("DEMO_EXECUTOR_ERC8004_ID"),
+    )
+    robot_lat: float = Field(default=37.7749, validation_alias=AliasChoices("ROBOT_LAT"))
+    robot_lng: float = Field(default=-122.4194, validation_alias=AliasChoices("ROBOT_LNG"))
+    robot_max_distance_m: float = Field(
+        default=2000.0,
+        validation_alias=AliasChoices("ROBOT_MAX_DISTANCE_M"),
+    )
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

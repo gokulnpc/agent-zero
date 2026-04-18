@@ -18,7 +18,7 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from em_api.config import settings
-from em_api.constants import ESCROW_FEE_BPS, REP_COMPLETION_DELTA_SCORE
+from em_api.constants import ESCROW_FEE_BPS
 from em_api.deps import get_chain, get_supabase
 from em_api.services.evidence_schemas import validate_evidence
 from em_api.services.greenfield import (
@@ -26,7 +26,7 @@ from em_api.services.greenfield import (
     public_url_for_dev,
     upload_file_via_greenfield_script,
 )
-from em_api.services.verification import run_pipeline
+from em_api.services.verification_ops import process_verify_for_task
 from em_api.services.chain import PreflightRejected
 from em_api.services.x402_facilitator import settle_payment
 
@@ -470,101 +470,31 @@ def _evidence_dict_from_items(category: str, items: list[dict]) -> dict[str, Any
 
 @router.post("/{task_id}/verify")
 def verify_task(task_id: str, chain=Depends(get_chain)) -> dict:
-    """Run verifier pipeline (L1 + optional Gemini L2); on success settle on-chain."""
+    """Run verifier pipeline (L1 + optional Gemini L2); on success settle on-chain (or verified-only if split)."""
     supa = get_supabase()
     if not supa:
         raise HTTPException(503, "Supabase not configured")
-    tr = supa.table("tasks").select("*").eq("task_id", task_id).single().execute()
-    if not tr.data:
-        raise HTTPException(404, "task not found")
-    task = tr.data
-    category = task["category"]
-
-    ev_row = (
-        supa.table("evidence")
-        .select("id")
-        .eq("task_id", task_id)
-        .order("submitted_at", desc=True)
-        .limit(1)
-        .execute()
-    )
-    if not ev_row.data:
-        raise HTTPException(400, "no evidence to verify")
-    evidence_id = ev_row.data[0]["id"]
-    items_r = supa.table("evidence_items").select("*").eq("evidence_id", evidence_id).execute()
-    items = items_r.data or []
-    ev_dict = _evidence_dict_from_items(category, items)
-
-    gemini_key = settings.gemini_api_key.strip() if settings.gemini_api_key else None
-    pipeline = run_pipeline(category, ev_dict, gemini_key)
-    if not pipeline.passed:
-        supa.table("verifications").insert(
-            {
-                "task_id": task_id,
-                "evidence_id": evidence_id,
-                "level": pipeline.final_level,
-                "passed": False,
-                "confidence": None,
-                "reason": pipeline.reason,
-                "raw": pipeline.details,
-            }
-        ).execute()
-        raise HTTPException(422, f"verification failed: {pipeline.reason}")
-
-    txv = chain.mark_verified(task_id)
-    chain.wait_for_transaction(txv)
-    txr = chain.release(task_id)
-    now = datetime.now(timezone.utc).isoformat()
-    supa.table("tasks").update(
-        {
-            "status": "completed",
-            "verified_at": now,
-            "settled_at": now,
-            "on_chain_tx_verify": txv,
-            "on_chain_tx_release": txr,
-        }
-    ).eq("task_id", task_id).execute()
-    level_db = pipeline.final_level if pipeline.final_level in (
-        "l1_auto",
-        "l2_ai",
-        "l3_agent",
-        "l4_arbitration",
-    ) else "l2_ai"
-    supa.table("verifications").insert(
-        {
+    out = process_verify_for_task(supa=supa, chain=chain, settings=settings, task_id=task_id)
+    if not out.get("ok"):
+        err = out.get("error") or "verify failed"
+        if err == "task not found":
+            raise HTTPException(404, err)
+        if err == "no evidence to verify":
+            raise HTTPException(400, err)
+        raise HTTPException(422, err)
+    if out.get("skipped"):
+        return {
             "task_id": task_id,
-            "evidence_id": evidence_id,
-            "level": level_db,
-            "passed": True,
-            "confidence": 1.0,
-            "reason": pipeline.reason,
-            "raw": pipeline.details,
+            "skipped": True,
+            "status": out.get("status"),
+            "on_chain_tx_verify": None,
+            "on_chain_tx_release": None,
         }
-    ).execute()
-    executor_id = task.get("executor_id")
-    if executor_id:
-        ex_r = (
-            supa.table("executors")
-            .select("erc8004_agent_id")
-            .eq("id", executor_id)
-            .single()
-            .execute()
-        )
-        if ex_r.data:
-            bounty_micros = int(task.get("bounty_micros") or 0)
-            supa.table("reputation_events").insert(
-                {
-                    "executor_id": executor_id,
-                    "erc8004_agent_id": ex_r.data["erc8004_agent_id"],
-                    "event_type": "completion",
-                    "delta_score": REP_COMPLETION_DELTA_SCORE,
-                    "source_task_id": task_id,
-                    "source_category": category,
-                    "earned_micros": bounty_micros,
-                    "on_chain_tx": txr or "",
-                }
-            ).execute()
-    return {"task_id": task_id, "on_chain_tx_verify": txv, "on_chain_tx_release": txr}
+    return {
+        "task_id": task_id,
+        "on_chain_tx_verify": out.get("on_chain_tx_verify"),
+        "on_chain_tx_release": out.get("on_chain_tx_release"),
+    }
 
 
 @router.get("/{task_id}")

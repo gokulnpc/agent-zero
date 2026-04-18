@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Agents (`emagents`):** Python package [`agents/pyproject.toml`](agents/pyproject.toml) with verifier bridge ([`agents/emagents/repo_verifier_bridge.py`](agents/emagents/repo_verifier_bridge.py)), **`python -m emagents.verifier_worker`** (poll + optional Supabase async Realtime), **`python -m emagents.settlement`** (verified → release), **`python -m emagents.reputation`** (completion event backfill), pydle IRC relay ([`agents/emagents/irc_relay/__main__.py`](agents/emagents/irc_relay/__main__.py)), demo buyer / seller / robot modules, [`agents/emagents/run_all.py`](agents/emagents/run_all.py), and [`agents/emagents/apex_shim.py`](agents/emagents/apex_shim.py) for **`POST /job`** until **bnbagent-sdk** is wired. See [`agents/README.md`](agents/README.md).
+
+### Changed
+
+- **Backend:** **`VERIFY_COMPLETES_CHAIN`** (default **`true`**) — when **`false`**, **`POST /api/v1/tasks/{id}/verify`** stops after **`markVerified`** and **`status=verified`**; settlement worker performs **`release`**, **`completed`**, and **`reputation_events`**. Shared logic lives in [`backend/em_api/services/verification_ops.py`](backend/em_api/services/verification_ops.py).
+
 ### Fixed
 
 - **Verifier L2 (Gemini):** transient **HTTP 429 / 503** from the Generative Language API are retried with **exponential backoff** (optional **`GEMINI_MAX_RETRIES`**, **`GEMINI_RETRY_BASE_SEC`** in `.env`) so local E2E verify is less flaky under quota bursts.

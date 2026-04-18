@@ -1,6 +1,11 @@
-"""EMRelayBot — mirrors Supabase tasks ↔ IRC (pydle scaffold)."""
+#!/usr/bin/env python3
+"""Legacy shim — IRC relay runs as `python -m emagents.irc_relay` (see docs/08-agent-specifications.md)."""
 
-# pydle client wiring lives here; see docs/04-irc-x402-flow-protocol.md
+from __future__ import annotations
 
-async def main() -> None:
-    raise SystemExit("Implement pydle IRC client and Supabase realtime subscription")
+print(
+    "Replace this script with:\n"
+    "  PYTHONPATH=backend python -m emagents.irc_relay\n"
+    "(from repo root; requires IRC_* and Supabase env)."
+)
+raise SystemExit(2)
