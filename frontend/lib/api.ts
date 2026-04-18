@@ -175,6 +175,35 @@ export type DisputeHubRow = {
   task_category: string | null;
 };
 
+export type OpenDisputeBody = {
+  wallet: string;
+  reason: string;
+};
+
+export type OpenDisputeResponse = {
+  task_id: string;
+  on_chain_tx_dispute?: string;
+  dispute_id?: string | null;
+  raised_by?: string | null;
+};
+
+/** POST /api/v1/tasks/:id/dispute — participant wallet + reason; agent broadcasts on-chain. */
+export async function postOpenDispute(taskId: string, body: OpenDisputeBody): Promise<OpenDisputeResponse> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/${encodeURIComponent(taskId)}/dispute`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      wallet: body.wallet.trim().toLowerCase(),
+      reason: body.reason.trim(),
+    }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as OpenDisputeResponse;
+}
+
 export async function fetchDisputes(opts?: {
   wallet?: string | null;
   status?: DisputeStatusApi | "" | null;

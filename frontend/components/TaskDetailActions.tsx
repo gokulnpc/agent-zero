@@ -1,12 +1,14 @@
 "use client";
 
 import { usePrivy, useWallets } from "@privy-io/react-auth";
+import { useRouter } from "next/navigation";
 import { useCallback, useId, useState, type FormEvent } from "react";
 import { useAccount } from "wagmi";
 
 import { usePrivyConfigured } from "@/app/providers";
 import { BtnPrimary } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
+import { postOpenDispute } from "@/lib/api";
 import { getApiBase } from "@/lib/api-base";
 
 type TaskRow = {
@@ -28,6 +30,7 @@ const TERMINAL_STATUSES = new Set([
 ]);
 
 function TaskDetailActionsInner({ task }: { task: TaskRow }) {
+  const router = useRouter();
   const { authenticated, login } = usePrivy();
   const { address } = useAccount();
   const { wallets } = useWallets();
@@ -35,6 +38,8 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [chosenFileName, setChosenFileName] = useState<string | null>(null);
+  const [disputeOpen, setDisputeOpen] = useState(false);
+  const [disputeReason, setDisputeReason] = useState("");
 
   const wallet =
     (address as string | undefined) ||
@@ -103,6 +108,20 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
       }
     });
 
+  const canOpenDispute =
+    task.status === "submitted" || task.status === "verified";
+
+  const onSubmitDispute = () =>
+    run(async () => {
+      if (!wallet) throw new Error("Connect a wallet first");
+      const r = disputeReason.trim();
+      if (r.length < 3) throw new Error("Reason must be at least 3 characters");
+      await postOpenDispute(task.task_id, { wallet, reason: r });
+      setDisputeOpen(false);
+      setDisputeReason("");
+      router.refresh();
+    });
+
   if (!authenticated) {
     return (
       <Card className="mt-8 p-5">
@@ -134,7 +153,55 @@ function TaskDetailActionsInner({ task }: { task: TaskRow }) {
         <button type="button" disabled={busy || task.status !== "submitted"} onClick={onVerify} className={outlineBtn}>
           Verify &amp; release
         </button>
+        <button
+          type="button"
+          disabled={busy || !canOpenDispute}
+          onClick={() => {
+            setDisputeOpen(true);
+            setDisputeReason("");
+          }}
+          className={outlineBtn}
+        >
+          Open dispute
+        </button>
       </div>
+      {disputeOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
+          role="presentation"
+          onClick={() => !busy && setDisputeOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-labelledby="dispute-title"
+            className="w-full max-w-md rounded-2xl border border-az-stroke bg-[#0d1016] p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="dispute-title" className="text-base font-semibold text-az-text">
+              Open dispute
+            </h3>
+            <p className="mt-1 text-xs text-az-muted-2">
+              Explain the issue briefly. Your connected wallet must be the publisher or assigned executor.
+            </p>
+            <textarea
+              value={disputeReason}
+              onChange={(e) => setDisputeReason(e.target.value)}
+              placeholder="Reason (min. 3 characters)"
+              rows={4}
+              disabled={busy}
+              className="mt-4 w-full resize-y rounded-xl border border-az-stroke-2 bg-white/[0.04] px-3 py-2 text-sm text-az-text outline-none placeholder:text-az-muted focus:border-[rgba(182,242,74,0.35)]"
+            />
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" disabled={busy} className={outlineBtn} onClick={() => setDisputeOpen(false)}>
+                Cancel
+              </button>
+              <BtnPrimary type="button" disabled={busy || disputeReason.trim().length < 3} onClick={() => void onSubmitDispute()}>
+                Submit dispute
+              </BtnPrimary>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <form onSubmit={onSubmit} className="space-y-4 border-t border-az-stroke pt-5">
         <label htmlFor={fileInputId} className="block text-sm font-medium text-az-muted-2">
           Upload evidence (photo / file)

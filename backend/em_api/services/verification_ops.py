@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from em_api.config import Settings
-from em_api.constants import REP_COMPLETION_DELTA_SCORE
+from em_api.constants import REP_COMPLETION_DELTA_SCORE, REP_DISPUTE_LOSS_DELTA_SCORE
 from em_api.services.chain import ChainService
 from em_api.services.verification import run_pipeline
 
@@ -67,6 +67,46 @@ def record_completion_reputation(supa: Any, task_id: str, task: dict[str, Any], 
             "source_category": category,
             "earned_micros": bounty_micros,
             "on_chain_tx": release_tx or "",
+        }
+    ).execute()
+
+
+def record_dispute_loss_reputation(supa: Any, task_id: str, task: dict[str, Any], tx_hash: str) -> None:
+    """One dispute_loss per task (idempotent); executor loses escrow dispute to requester."""
+    executor_id = task.get("executor_id")
+    if not executor_id:
+        return
+    category = task.get("category") or ""
+    existing = (
+        supa.table("reputation_events")
+        .select("id")
+        .eq("source_task_id", task_id)
+        .eq("event_type", "dispute_loss")
+        .limit(1)
+        .execute()
+    )
+    if existing.data:
+        return
+    ex_r = (
+        supa.table("executors")
+        .select("erc8004_agent_id")
+        .eq("id", executor_id)
+        .single()
+        .execute()
+    )
+    if not ex_r.data:
+        return
+    erc = ex_r.data["erc8004_agent_id"]
+    supa.table("reputation_events").insert(
+        {
+            "executor_id": executor_id,
+            "erc8004_agent_id": erc,
+            "event_type": "dispute_loss",
+            "delta_score": REP_DISPUTE_LOSS_DELTA_SCORE,
+            "source_task_id": task_id,
+            "source_category": category,
+            "earned_micros": 0,
+            "on_chain_tx": tx_hash or "",
         }
     ).execute()
 

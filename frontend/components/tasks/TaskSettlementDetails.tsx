@@ -73,6 +73,8 @@ export function TaskSettlementDetails({ task }: { task: TaskApiRecord }) {
     { label: "Submit evidence", hash: task.on_chain_tx_submit ?? undefined },
     { label: "Verify (markVerified)", hash: task.on_chain_tx_verify ?? undefined },
     { label: "Release", hash: task.on_chain_tx_release ?? undefined },
+    { label: "Dispute (escrow)", hash: task.on_chain_tx_dispute ?? undefined },
+    { label: "Resolve dispute", hash: task.on_chain_tx_resolve_dispute ?? undefined },
     { label: "Refund", hash: task.on_chain_tx_refund ?? undefined },
   ];
 

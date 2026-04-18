@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from web3 import Web3
 from web3.exceptions import ContractLogicError
@@ -26,7 +26,11 @@ from em_api.services.greenfield import (
     public_url_for_dev,
     upload_file_via_greenfield_script,
 )
-from em_api.services.verification_ops import process_verify_for_task
+from em_api.services.verification_ops import (
+    process_verify_for_task,
+    record_completion_reputation,
+    record_dispute_loss_reputation,
+)
 from em_api.services.chain import PreflightRejected
 from em_api.services.x402_facilitator import settle_payment
 
@@ -58,6 +62,44 @@ class TaskAcceptBody(BaseModel):
 class TaskSubmitBody(BaseModel):
     evidence: dict[str, Any]
     filename: str = "evidence.bin"
+
+
+class TaskOpenDisputeBody(BaseModel):
+    wallet: str
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class TaskResolveDisputeBody(BaseModel):
+    executor_wins: bool
+    resolution: str | None = Field(default=None, max_length=2000)
+
+
+# EMEscrow.TaskStatus enum indices (contracts/src/EMEscrow.sol)
+_ESCROW_TS_SUBMITTED = 3
+_ESCROW_TS_VERIFIED = 4
+_ESCROW_TS_DISPUTED = 6
+
+
+_TERMINAL_POST_DISPUTE = frozenset(
+    {
+        "completed",
+        "refunded",
+        "rejected",
+        "expired",
+        "cancelled",
+    }
+)
+
+
+def _require_resolve_operator(x_em_resolve_key: str | None) -> None:
+    expected = (settings.em_resolve_api_key or "").strip()
+    if not expected:
+        raise HTTPException(503, "EM_RESOLVE_API_KEY not configured")
+    got = (x_em_resolve_key or "").strip()
+    if not got:
+        raise HTTPException(401, "missing X-EM-RESOLVE-KEY")
+    if got != expected:
+        raise HTTPException(403, "invalid X-EM-RESOLVE-KEY")
 
 
 def _validate_x402_create(auth: dict, body: TaskCreate, total_micros: int) -> None:
@@ -494,6 +536,207 @@ def verify_task(task_id: str, chain=Depends(get_chain)) -> dict:
         "task_id": task_id,
         "on_chain_tx_verify": out.get("on_chain_tx_verify"),
         "on_chain_tx_release": out.get("on_chain_tx_release"),
+    }
+
+
+@router.post("/{task_id}/dispute")
+def open_task_dispute(task_id: str, body: TaskOpenDisputeBody, chain=Depends(get_chain)) -> dict:
+    """Participant requests escalation: API validates wallet, broadcasts `dispute(taskId, reason)` as EM_AGENT."""
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+
+    tr = supa.table("tasks").select("*").eq("task_id", task_id).single().execute()
+    if not tr.data:
+        raise HTTPException(404, "task not found")
+    task = tr.data
+
+    st = str(task.get("status") or "").lower()
+    if st not in ("submitted", "verified"):
+        raise HTTPException(400, "task must be submitted or verified to open a dispute")
+
+    w = body.wallet.strip().lower()
+    agent_id = task.get("agent_id")
+    executor_id = task.get("executor_id")
+    if not agent_id:
+        raise HTTPException(400, "task has no agent_id")
+
+    ar = supa.table("agents").select("wallet").eq("id", str(agent_id)).single().execute()
+    agent_wallet = (ar.data or {}).get("wallet")
+    if not agent_wallet:
+        raise HTTPException(400, "could not resolve requester wallet")
+
+    executor_wallet: str | None = None
+    if executor_id:
+        er = supa.table("executors").select("wallet").eq("id", str(executor_id)).single().execute()
+        executor_wallet = (er.data or {}).get("wallet")
+
+    raised_by: str | None = None
+    if w == str(agent_wallet).lower():
+        raised_by = "requester"
+    elif executor_wallet and w == str(executor_wallet).lower():
+        raised_by = "executor"
+    else:
+        raise HTTPException(403, "wallet must be the task requester or assigned executor")
+
+    dup = (
+        supa.table("disputes")
+        .select("id")
+        .eq("task_id", task_id)
+        .in_("status", ["open", "under_review"])
+        .limit(1)
+        .execute()
+    )
+    if dup.data:
+        raise HTTPException(409, "an open dispute already exists for this task")
+
+    on_chain = chain.escrow_task_status_uint(task_id)
+    if on_chain is None:
+        raise HTTPException(502, "could not read on-chain escrow task status")
+    if on_chain not in (_ESCROW_TS_SUBMITTED, _ESCROW_TS_VERIFIED):
+        raise HTTPException(
+            400,
+            f"escrow task status must be Submitted ({_ESCROW_TS_SUBMITTED}) or "
+            f"Verified ({_ESCROW_TS_VERIFIED}); on-chain={on_chain}",
+        )
+
+    txh = chain.dispute(task_id, body.reason.strip())
+    if not txh:
+        raise HTTPException(503, "EM_AGENT_PRIVATE_KEY / EM_ESCROW not configured for dispute tx")
+
+    chain.wait_for_transaction(txh)
+
+    now = datetime.now(timezone.utc).isoformat()
+    ins = (
+        supa.table("disputes")
+        .insert(
+            {
+                "task_id": task_id,
+                "raised_by": raised_by,
+                "raised_by_wallet": w,
+                "reason": body.reason.strip(),
+                "status": "open",
+            }
+        )
+        .execute()
+    )
+    dispute_row = (ins.data or [None])[0]
+
+    supa.table("tasks").update(
+        {
+            "status": "disputed",
+            "updated_at": now,
+            "on_chain_tx_dispute": txh,
+        }
+    ).eq("task_id", task_id).execute()
+
+    return {
+        "task_id": task_id,
+        "on_chain_tx_dispute": txh,
+        "dispute_id": str(dispute_row.get("id")) if dispute_row and dispute_row.get("id") else None,
+        "raised_by": raised_by,
+    }
+
+
+@router.post("/{task_id}/resolve-dispute")
+def resolve_task_dispute(
+    task_id: str,
+    body: TaskResolveDisputeBody,
+    chain=Depends(get_chain),
+    x_em_resolve_key: str | None = Header(None, alias="X-EM-RESOLVE-KEY"),
+) -> dict:
+    """Operator-only: broadcast `resolveDispute(taskId, executorWins)` as EM_AGENT; settle DB + reputation."""
+    _require_resolve_operator(x_em_resolve_key)
+
+    supa = get_supabase()
+    if not supa:
+        raise HTTPException(503, "Supabase not configured")
+
+    tr = supa.table("tasks").select("*").eq("task_id", task_id).single().execute()
+    if not tr.data:
+        raise HTTPException(404, "task not found")
+    task = tr.data
+
+    st = str(task.get("status") or "").lower()
+    if st in _TERMINAL_POST_DISPUTE:
+        raise HTTPException(409, "task already in a terminal state")
+
+    if st != "disputed":
+        raise HTTPException(409, "task must be disputed to resolve")
+
+    act = (
+        supa.table("disputes")
+        .select("id,status")
+        .eq("task_id", task_id)
+        .in_("status", ["open", "under_review"])
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    rows = act.data or []
+    if not rows:
+        raise HTTPException(409, "no active dispute row to resolve")
+
+    dispute_id = rows[0].get("id")
+
+    on_chain = chain.escrow_task_status_uint(task_id)
+    if on_chain is None:
+        raise HTTPException(502, "could not read on-chain escrow task status")
+    if on_chain != _ESCROW_TS_DISPUTED:
+        raise HTTPException(
+            400,
+            f"escrow task status must be Disputed ({_ESCROW_TS_DISPUTED}); on-chain={on_chain}",
+        )
+
+    txh = chain.resolve_dispute(task_id, body.executor_wins)
+    if not txh:
+        raise HTTPException(503, "EM_AGENT_PRIVATE_KEY / EM_ESCROW not configured for resolve tx")
+
+    chain.wait_for_transaction(txh)
+
+    now = datetime.now(timezone.utc).isoformat()
+    new_d_status = "resolved_executor" if body.executor_wins else "resolved_requester"
+    resolution_note = (body.resolution or "").strip() or (
+        "Executor wins — funds released per dispute resolution."
+        if body.executor_wins
+        else "Requester wins — bounty refunded per dispute resolution."
+    )
+
+    supa.table("disputes").update(
+        {
+            "status": new_d_status,
+            "resolution": resolution_note,
+            "resolved_at": now,
+        }
+    ).eq("id", str(dispute_id)).execute()
+
+    if body.executor_wins:
+        supa.table("tasks").update(
+            {
+                "status": "completed",
+                "settled_at": now,
+                "updated_at": now,
+                "on_chain_tx_resolve_dispute": txh,
+                "on_chain_tx_release": txh,
+            }
+        ).eq("task_id", task_id).execute()
+        record_completion_reputation(supa, task_id, task, txh)
+    else:
+        supa.table("tasks").update(
+            {
+                "status": "refunded",
+                "updated_at": now,
+                "on_chain_tx_resolve_dispute": txh,
+                "on_chain_tx_refund": txh,
+            }
+        ).eq("task_id", task_id).execute()
+        record_dispute_loss_reputation(supa, task_id, task, txh)
+
+    return {
+        "task_id": task_id,
+        "executor_wins": body.executor_wins,
+        "on_chain_tx_resolve_dispute": txh,
+        "dispute_status": new_d_status,
     }
 
 

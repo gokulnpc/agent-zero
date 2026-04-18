@@ -99,6 +99,26 @@ EM_ESCROW_ABI: list[dict[str, Any]] = [
         "type": "function",
     },
     {
+        "inputs": [
+            {"internalType": "bytes32", "name": "taskId", "type": "bytes32"},
+            {"internalType": "string", "name": "reason", "type": "string"},
+        ],
+        "name": "dispute",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
+        "inputs": [
+            {"internalType": "bytes32", "name": "taskId", "type": "bytes32"},
+            {"internalType": "bool", "name": "executorWins", "type": "bool"},
+        ],
+        "name": "resolveDispute",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
         "inputs": [],
         "name": "feeBps",
         "outputs": [{"internalType": "uint16", "name": "", "type": "uint16"}],
@@ -669,6 +689,40 @@ class ChainService:
             return None
         tid = task_id_to_bytes32(task_id)
         fn = self._escrow.functions.release(tid)
+        tx = fn.build_transaction(
+            {
+                "from": self._account.address,
+                "nonce": self._w3.eth.get_transaction_count(self._account.address),
+                "chainId": settings.chain_id,
+            }
+        )
+        tx = _fill_gas(self._w3, tx)
+        signed = self._account.sign_transaction(tx)
+        h = self._w3.eth.send_raw_transaction(signed.raw_transaction)
+        return self._w3.to_hex(h)
+
+    def dispute(self, task_id: str, reason: str) -> str | None:
+        if not self._escrow or not self._account:
+            return None
+        tid = task_id_to_bytes32(task_id)
+        fn = self._escrow.functions.dispute(tid, reason)
+        tx = fn.build_transaction(
+            {
+                "from": self._account.address,
+                "nonce": self._w3.eth.get_transaction_count(self._account.address),
+                "chainId": settings.chain_id,
+            }
+        )
+        tx = _fill_gas(self._w3, tx)
+        signed = self._account.sign_transaction(tx)
+        h = self._w3.eth.send_raw_transaction(signed.raw_transaction)
+        return self._w3.to_hex(h)
+
+    def resolve_dispute(self, task_id: str, executor_wins: bool) -> str | None:
+        if not self._escrow or not self._account:
+            return None
+        tid = task_id_to_bytes32(task_id)
+        fn = self._escrow.functions.resolveDispute(tid, executor_wins)
         tx = fn.build_transaction(
             {
                 "from": self._account.address,

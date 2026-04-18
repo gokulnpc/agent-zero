@@ -23,4 +23,6 @@ export type TaskApiRecord = {
   on_chain_tx_verify?: string | null;
   on_chain_tx_release?: string | null;
   on_chain_tx_refund?: string | null;
+  on_chain_tx_dispute?: string | null;
+  on_chain_tx_resolve_dispute?: string | null;
 };

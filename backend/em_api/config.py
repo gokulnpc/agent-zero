@@ -30,6 +30,8 @@ class Settings(BaseSettings):
 
     opbnb_rpc_url: str = "https://opbnb-testnet-rpc.bnbchain.org"
     em_agent_private_key: str = ""
+    # Operator-only: `POST /api/v1/tasks/{id}/resolve-dispute` header `X-EM-RESOLVE-KEY`
+    em_resolve_api_key: str = Field(default="", validation_alias=AliasChoices("EM_RESOLVE_API_KEY"))
     mock_usdc_address: str = ""
     em_escrow_address: str = ""
     # `forge inspect EMEscrow storageLayout` — totalUSDCCommitted at slot 3 for this repo's contract; proxies may differ.
