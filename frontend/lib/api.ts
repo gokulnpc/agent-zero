@@ -42,6 +42,9 @@ export type TaskCreateBody = {
   deadline_at: string;
   evidence_schema?: Record<string, unknown>;
   executor_requirements?: Record<string, unknown>;
+  location_lat?: number;
+  location_lng?: number;
+  location_radius_m?: number;
 };
 
 export type CreateTaskResponse = {
@@ -120,6 +123,41 @@ export async function fetchLeaderboard(opts?: {
   return JSON.parse(text) as { executors: LeaderboardExecutor[] };
 }
 
+/** Row from `GET /api/v1/executors` (directory; includes zero-task profiles). */
+export type ExecutorDirectoryEntry = {
+  executor_id: string;
+  display_name: string;
+  type: string;
+  wallet: string | null;
+  score: number;
+  rating_bps: number;
+  tasks_completed: number;
+  tasks_disputed: number;
+  dispute_losses: number;
+  total_earned_micros: string;
+  capabilities: string[] | null;
+  regions: string[] | null;
+  specialties: unknown[] | null;
+};
+
+export async function fetchExecutorsDirectory(opts?: {
+  type?: "all" | "human" | "agent" | "robot";
+  limit?: number;
+}): Promise<{ executors: ExecutorDirectoryEntry[] }> {
+  const params = new URLSearchParams();
+  const t = opts?.type;
+  if (t && t !== "all") params.set("type", t);
+  params.set("limit", String(opts?.limit ?? 100));
+  const qs = params.toString();
+  const url = `${getApiBase()}/api/v1/executors?${qs}`;
+  const r = await fetch(url, { cache: "no-store" });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as { executors: ExecutorDirectoryEntry[] };
+}
+
 export type WalletActivityItem = {
   id: string;
   task_id: string;
@@ -145,6 +183,70 @@ export async function fetchWalletActivity(
     throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
   }
   return JSON.parse(text) as { wallet: string; items: WalletActivityItem[] };
+}
+
+export type ChatMessage = { role: "user" | "assistant"; content: string };
+
+/** Validated task draft from LLM (matches server `validate_task_draft_dict` output shape). */
+export type TaskDraftFromApi = {
+  title: string;
+  instructions: string;
+  category: string;
+  bounty_micros: number;
+  deadline_at: string;
+  evidence_schema?: Record<string, unknown>;
+  executor_requirements?: Record<string, unknown>;
+  location_lat?: number;
+  location_lng?: number;
+  location_radius_m?: number;
+};
+
+export type DraftChatResponse = {
+  assistant_message: string;
+  needs_clarification: boolean;
+  draft: TaskDraftFromApi | null;
+};
+
+export type PendingAction = {
+  type: string;
+  task_id?: string;
+  reason?: string;
+};
+
+export type AssistantChatResponse = {
+  assistant_message: string;
+  needs_clarification?: boolean;
+  draft: TaskDraftFromApi | null;
+  pending_actions?: PendingAction[];
+};
+
+export async function postDraftChat(messages: ChatMessage[]): Promise<DraftChatResponse> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/draft-chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as DraftChatResponse;
+}
+
+export async function postAssistantChat(
+  messages: ChatMessage[],
+  requester_wallet: string,
+): Promise<AssistantChatResponse> {
+  const r = await fetch(`${getApiBase()}/api/v1/tasks/assistant-chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages, requester_wallet }),
+  });
+  const text = await r.text();
+  if (!r.ok) {
+    throw new Error(parseFastApiDetail(text) || `${r.status} ${r.statusText}`);
+  }
+  return JSON.parse(text) as AssistantChatResponse;
 }
 
 export async function fetchWalletEscrowLocked(wallet: string): Promise<{
