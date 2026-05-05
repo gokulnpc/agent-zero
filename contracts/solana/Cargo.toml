@@ -1,0 +1,10 @@
+[workspace]
+members = ["programs/*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+
+[workspace.dependencies]
+anchor-lang = "=0.29.0"
+anchor-spl = "=0.29.0"
