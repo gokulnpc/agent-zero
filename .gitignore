@@ -28,6 +28,7 @@ broadcast/
 contracts/cache/
 contracts/out/
 contracts/broadcast/
+contracts/solana/target/
 # Generated Standard JSON for manual explorer verification
 contracts/verification-standard-json/
 contracts/lib/
@@ -48,3 +49,6 @@ htmlcov/
 
 files/
 docs/
+!docs/
+docs/*
+!docs/05-implementation-plan.md

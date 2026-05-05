@@ -1,4 +1,12 @@
-# Smart contracts (Foundry)
+# Smart contracts (Foundry + Solana migration)
+
+The repository now contains two contract tracks:
+
+- `contracts/` (existing Solidity/Foundry contracts on opBNB testnet)
+- `contracts/solana/` (new Rust/Anchor Solana migration workspace)
+
+Use the Foundry track for the current EVM runtime, and the Solana track for ongoing
+Rust migration work.
 
 ```bash
 cd contracts
@@ -23,6 +31,23 @@ cd ../scripts && npm install && npm run deploy-contracts
 ```
 
 Addresses are written to `../.contracts.env`.
+
+## Solana Rust contracts (Anchor)
+
+The Solana-native contract workspace lives in `contracts/solana`.
+
+Compile check:
+
+```bash
+cargo check --manifest-path contracts/solana/Cargo.toml
+```
+
+With Anchor CLI installed:
+
+```bash
+cd contracts/solana
+anchor build
+```
 
 ## Verify on opBNBScan (Etherscan API v2)
 

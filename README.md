@@ -115,7 +115,7 @@ Values below are copied from `**.contracts.env**` in this repo (generated after 
 - **Payments:** **x402** + EIP-3009 via `**facilitator/`** and root `**docker-compose.yml`.
 - **LLM / verification:** **DGrid** for L2 verification and Create with AI (see **DGrid integration** above).
 - **Human gate:** **World ID** (IDKit on frontend; backend verify route).
-- **Contracts:** **Foundry** under `**contracts/`.
+- **Contracts:** **Foundry** Solidity under `**contracts/` (current production path), plus an in-progress Solana Rust migration under `**contracts/solana/` (Anchor).
 - **Agents package:** `**agent-zero-agents`** in `**agents/`**: workers, `**workflow_demo`**, IRC-related scaffolds.
 
 ## Repo layout

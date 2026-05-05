@@ -1,0 +1,20 @@
+[package]
+name = "agent-zero-solana"
+version = "0.1.0"
+description = "Agent Zero escrow, reputation, and arbitration on Solana"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "agent_zero_solana"
+
+[features]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+cpi = ["no-entrypoint"]
+default = []
+
+[dependencies]
+anchor-lang = { workspace = true }
+anchor-spl = { workspace = true }
